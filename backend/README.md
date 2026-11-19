@@ -1,6 +1,6 @@
 # 后端（仅Ubuntu/Linux）
 
-Java21、Spring Boot3.5.7、JDBC/Flyway；正式存储方案为PostgreSQL17，H2仅开发/测试或明确保留的单节点原型。**不提供Windows工具、服务、启动脚本或兼容分支。** Ubuntu24.04 LTS amd64是构建/验收目标。本次远程版本 `20261109-real-cutover-fddd8c9097` 已升级V58，仍保留原H2配置，不据此宣称PostgreSQL生产或HA验收。备份、20表保全、有限真实接入及公开验证证据见[根说明](../README.md)和[部署记录](../docs/deployment-production.md)。
+Java 21、Spring Boot、JDBC/Flyway；生产使用 PostgreSQL 17，H2 仅用于开发和隔离测试。构建及运行在 Ubuntu/Linux；部署和备份要求见 [Ubuntu 部署手册](../docs/ubuntu-deployment.md)。
 
 ## 构建与启动
 

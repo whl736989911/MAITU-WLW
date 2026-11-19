@@ -2,16 +2,15 @@
 
 ## 唯一支持平台与前置条件
 
-整个当前工程仅支持Ubuntu/Linux，当前目标Ubuntu24.04 LTS amd64。Java21、PostgreSQL17和后端内嵌前端是最小运行方案；构建还需Maven3.9.11/Node24，自动验收需Python3.12+。不要求Docker，不部署常驻Vite/Node。Ubuntu默认仓库的PG版本未必是17，须由管理员按受维护渠道明确安装PG17；测试用便携二进制不是生产数据库安装器。
+构建及部署仅支持 Ubuntu/Linux。目标运行环境为 Ubuntu 26.04 LTS；Java 21、PostgreSQL 17 和后端内嵌前端组成生产运行环境。构建需要 Maven 3.9.11 和 Node 24，自动验收需要 Python 3.12+。Ubuntu 默认仓库的 PostgreSQL 版本未必是 17，须按受维护渠道安装。
 
-当前平台迁移验证与生产上线是两道门，实际状态见[迁移验收](<ubuntu-only-migration.md>)。在WSL的Ubuntu用户态运行不等于独立生产主机的内核/容量/网络/灾备验收。
+构建、迁移验证与生产上线分开。WSL 本地预览不能代替独立生产主机的内核、容量、网络或灾备验收。
 
 ## 1. 构建
 
 ```bash
 bash scripts/prepare-tools.sh   # 可选，仅校验安装项目.tools/linux，不改系统PATH/服务
-bash scripts/verify.sh
-bash scripts/package.sh --skip-install
+bash scripts/package.sh        # 已包含验证和打包
 ```
 
 已有Java21/Node24/Maven可直接用Linux PATH/JAVA_HOME。打包失败即停，必须保留实际日志，不删测/跳test或用旧包顶替。复制新构建的`backend/target/fire-platform-backend-0.1.0-SNAPSHOT.jar`至版本化发布目录，核SHA后再切换稳定路径；不得复制其它系统的node_modules/target/dist。使用[根说明](<../README.md>)列出的当前Linux入口。
@@ -65,6 +64,6 @@ sudo systemctl status fire-platform
 
 默认回环监听，使用受维护反向代理终止TLS；限制管理/API入口与数据库网络范围。显式信号功能启用时须精确HTTP(S) Origin，不能泛域/猜Host；票为同node，需要单API或经过验证的粘性方案。不得将head-only信号、有限重连或当前轮询称为无漏报/实体流保证。
 
-单机使用all；需要api/worker时共享同一PG与稳定密钥，分别配置权限/资源。ingest等未实现消费不能只凭health角色名当完成。当前4至6机是[部署规划](<../../开发方案/详细设计/18-低配Ubuntu与分机部署实施约束.md>)，尚非生产多机/HA出口。
+单机使用 `all`；需要 `api`/`worker` 时共享同一 PostgreSQL 库与稳定密钥，分别配置权限和资源。健康检查角色名不证明相应消费者已运行；尚未验证的多机/HA 不作为生产支持目标。
 
 上线前还需真实厂家/通知渠道联调、现有库升级/备份恢复、容量与故障演练、TLS与权限复核。模拟成功不代表真实送达，设备分组不授权、不修改物理事实。不能将本轮单机Ubuntu构建/私有验收当这些门已经通过。

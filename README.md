@@ -1,6 +1,6 @@
 # 消防物联网平台（Ubuntu/Linux）
 
-自托管、低配单机优先，后续再验证4至6机分工。**整个当前工程仅支持Ubuntu/Linux，不再提供Windows构建、运行、部署或测试支持。** 当前目标为Ubuntu24.04 LTS amd64；不是要求Docker/WSL。开发、CI和正式部署使用同一Linux入口。正式约束见[开发方案](<../开发方案/README.md>)及[Ubuntu与分机部署](<../开发方案/详细设计/18-低配Ubuntu与分机部署实施约束.md>)。
+本项目是低配单机优先的自托管消防平台。构建、运行和测试使用 Ubuntu/Linux；Windows 开发机通过 WSL 2 运行。服务器部署、数据库和备份要求见 [Ubuntu 部署手册](docs/ubuntu-deployment.md)。
 
 ## 当前范围
 
@@ -39,7 +39,7 @@
 
 ## Ubuntu工具与构建
 
-要求 Java21 JDK、Maven3.9.11、Node24、Python3.12+。本地开发默认 H2；正式站点使用 PostgreSQL 17，见[当前生产部署记录](docs/deployment-production.md)。开发脚本不自动安装或操作系统服务。
+要求 Java 21 JDK、Maven 3.9.11、Node 24 和 Python 3.12+。本地开发默认 H2；生产使用独立 PostgreSQL 17。开发脚本不自动安装或操作系统服务。
 
 已有Linux工具可直接使用`JAVA_HOME`/`PATH`。也可准备经发布方checksum核验的项目本地工具：
 
@@ -90,6 +90,4 @@ python3 scripts/identity-smoke.py --storage postgresql
 
 ## 验证与历史
 
-本轮Ubuntu-only迁移已在现有Ubuntu24.04中实际完成857唯一测试、40阶段原参数回归（H2 23/原生PG 17）和8张真实Linux原图复核。[Ubuntu新包](<artifacts/ubuntu-linux/fire-platform-ubuntu-97042B845DABE862.jar>)/[最终证据](<artifacts/ubuntu-linux/final-verification.json>)已原byte归档；范围、真实失败修正和清理见[Ubuntu迁移验收](<docs/ubuntu-only-migration.md>)。迁移在Ubuntu24.04环境验证，**不能将先前宿主的857/40/8成绩直接称为Ubuntu通过**，以本轮实际结果为准；远端CI、生产/真实厂商/渠道/硬件、跨机/容量/HA/灾备与全面安全不据此通过。
-
-先前6B2E分组、AD55审计等包/图/日志保留为[已验历史](<docs/verification.md>)。15个旧PS入口及旧主机固定证明脚本从活动入口移除，原bytes保在[写前快照](<artifacts/ubuntu-only-before/manifest.json>)/[退役清单](<artifacts/ubuntu-host-retirement-proof.json>)，仅供审计查阅，不是当前支持或可执行工具。业务Java/TS、数据库迁移和依赖不因删除平台支持而改变。参考资料/旧验收中的系统名称仅说明历史，不能用作当前安装指南。
+公开仓库保留源码、接口合同和验证入口，不包含历史部署包、运行记录或原始业务数据。每次发布单独记录源码提交、构建产物、已执行验证及未覆盖范围；历史验收不能替代当前候选验收。
