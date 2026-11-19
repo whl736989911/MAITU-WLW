@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 class TurmassFrameNormalizerTest {
+    private static final String HEARTBEAT = "7E026AE866EC010D001B64AA65080000000100000002140200000B01152401646902FFA56D010D";
     private final ObjectMapper mapper = new ObjectMapper();
     private final TurmassNormalizer normalizer = new TurmassNormalizer();
 
@@ -20,27 +21,27 @@ class TurmassFrameNormalizerTest {
     }
 
     @Test void decodes516Heartbeat() throws Exception {
-        var parsed = parse("7030660B", "7E026AE866EC010D001B4CED6508708000487030660B140200000B01152401646902FFA56D010D");
-        assertThat(parsed.vendorDeviceId()).isEqualTo("7030660B");
+        var parsed = parse("00000002", HEARTBEAT);
+        assertThat(parsed.vendorDeviceId()).isEqualTo("00000002");
         assertThat(parsed.kind()).isEqualTo("HEARTBEAT");
         assertThat(parsed.fcnt()).isEqualTo("269");
         assertThat(parsed.observedAt().toString()).startsWith("2026-11-02T10:33:16");
         assertThat(parsed.battery().intValue()).isEqualTo(100);
         assertThat(parsed.events().getFirst().paramsJson())
-                .contains("\"gateway\":\"70800048\"", "\"partsAddress\":\"7030660B\"",
+                .contains("\"gateway\":\"00000001\"", "\"partsAddress\":\"00000002\"",
                         "\"temperature\":21", "\"battery\":100", "\"rssi\":-91", "\"snr\":13");
         assertThat(parsed.pendingDecoder()).isFalse();
     }
 
     @Test void decodes516TamperFault() throws Exception {
-        var parsed = parse("70306A6B", "7E026ADFB8960187001E835D65087090008370306A6B020103140200030B01172401646902FFB66D0111");
+        var parsed = parse("00000004", "7E026ADFB8960187001E0A1365080000000300000004020103140200030B01172401646902FFB66D0111");
         assertThat(parsed.kind()).isEqualTo("FAULT");
         assertThat(parsed.events().getFirst().method()).isEqualTo("thing.event.faults");
         assertThat(parsed.events().getFirst().paramsJson()).contains("1002003", "防拆报警");
     }
 
     @Test void unknownFaultCodeIsNotReportedAsHeartbeatAndRemainsUnclassified() throws Exception {
-        var parsed = parse("70306A6B", "7E026ADFB8960187001E733D65087090008370306A6B0201FF140200030B01172401646902FFB66D0111");
+        var parsed = parse("00000004", "7E026ADFB8960187001EFA73650800000003000000040201FF140200030B01172401646902FFB66D0111");
         var event = parsed.events().getFirst();
         assertThat(event.kind()).isEqualTo("OTHER");
         assertThat(event.method()).isEqualTo("thing.event.other");
@@ -48,7 +49,7 @@ class TurmassFrameNormalizerTest {
     }
 
     @Test void invalidFramesDoNotProduceEventsOrHealthMetadata() throws Exception {
-        String valid = "7E026AE866EC010D001B4CED6508708000487030660B140200000B01152401646902FFA56D010D";
+        String valid = HEARTBEAT;
         assertRejected(valid.substring(0, 20) + "0000" + valid.substring(24));
         assertRejected(valid.substring(0, 24) + valid.substring(26));
         assertRejected(frame((byte) 0x02, "010401"));
@@ -58,34 +59,32 @@ class TurmassFrameNormalizerTest {
     }
 
     @Test void masksTypeToLowNibbleAndDoesNotStripTrailing7E() throws Exception {
-        String valid = "7E026AE866EC010D001B4CED6508708000487030660B140200000B01152401646902FFA56D010D";
-        var marked = parse("7030660B", valid.substring(0, 2) + "F2" + valid.substring(4));
+        var marked = parse("00000002", HEARTBEAT.substring(0, 2) + "F2" + HEARTBEAT.substring(4));
         assertThat(marked.kind()).isEqualTo("HEARTBEAT");
         assertThat(marked.events()).hasSize(1);
-        var trailingValue = parse("7030660B", frame((byte) 0x02,
-                "6508708000487030660B0B017E"));
+        var trailingValue = parse("00000002", frame((byte) 0x02, "650800000001000000020B017E"));
         assertThat(trailingValue.kind()).isEqualTo("HEARTBEAT");
         assertThat(trailingValue.events().getFirst().paramsJson()).contains("\"temperature\":126");
     }
     @Test void parameterAndResponseTemperatureIsAlarmThresholdAndZeroEpochStaysUnknown() throws Exception {
-        String identity = "6508708000487030660B0B0115";
+        String identity = "650800000001000000020B0115";
         for (byte type : new byte[] {1, 5}) {
-            var parsed = parse("7030660B", frame(type, identity));
+            var parsed = parse("00000002", frame(type, identity));
             assertThat(parsed.events().getFirst().paramsJson())
                     .contains("\"temperature_alarm_up\":21")
                     .doesNotContain("\"temperature\":");
         }
-        String zeroEpochFrame = frame((byte) 2, "6508708000487030660B", "00000000");
-        var unknownTime = parse("7030660B", zeroEpochFrame);
+        String zeroEpochFrame = frame((byte) 2, "65080000000100000002", "00000000");
+        var unknownTime = parse("00000002", zeroEpochFrame);
         assertThat(unknownTime.observedAt()).isNull();
         assertThat(unknownTime.events().getFirst().paramsJson()).doesNotContain("\"time\":");
-        var envelopeTime = parse("7030660B", zeroEpochFrame, "2026-11-16T12:00:00Z");
+        var envelopeTime = parse("00000002", zeroEpochFrame, "2026-11-16T12:00:00Z");
         assertThat(envelopeTime.observedAt().toString()).isEqualTo("2026-11-16T12:00Z");
     }
 
 
     private void assertRejected(String hex) throws Exception {
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> parse("7030660B", hex))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> parse("00000002", hex))
                 .isInstanceOfSatisfying(com.fireplatform.shared.ApiError.class,
                         error -> assertThat(error.code).isEqualTo("TURMASS_FRAME_INVALID"))
                 .hasMessageContaining("Turmass Java 7E帧无效");

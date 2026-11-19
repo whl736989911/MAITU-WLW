@@ -11,10 +11,13 @@ scripts/codec-sandbox/node_modules/
 __pycache__/
 *.pyc
 backend/target/
-# Local immutable package baselines; small JSON receipts may remain versioned.
-artifacts/*.jar
+# Local exports, raw captures, and packaged release artifacts stay out of Git.
+/artifacts/
+/data/
+*.mv.db
+*.trace.db
 backend/data/
-frontend/node_modules/
+frontend/node_modules
 frontend/dist/
 frontend/coverage/
 *.tgz

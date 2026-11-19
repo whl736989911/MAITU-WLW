@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * 真实 pa_code 与真实报文样本的离线一致性：本仓 Node 沙箱必须逐字段复现旧平台解析结果。
- * fixtures 来自旧平台第二轮导出（B-pa_code / B-samples），未改动。
+ * fixtures 来自旧平台第二轮导出（B-pa_code / B-samples），设备和 SIM 标识使用合成值。
  */
 class LegacyCodecParityTest {
     private static final Path FIXTURES = Path.of("src/test/resources/legacy-codecs");

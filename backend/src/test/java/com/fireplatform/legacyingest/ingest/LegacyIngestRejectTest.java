@@ -23,9 +23,9 @@ import org.springframework.test.web.servlet.MockMvc;
 @ActiveProfiles("test")
 class LegacyIngestRejectTest {
     private static final String LORAWAN = """
-        {"app":"backend","devaddr":"7001F91E","deveui":"70B3D53AF001A24D","data":"B2B000130000E1","fcnt":327,
+        {"app":"backend","devaddr":"00000001","deveui":"0000000000000001","data":"B2B000130000E1","fcnt":327,
          "port":1,"datetime":"2026-10-30T07:07:22Z","datr":"SF12BW125","freq":473.3,"codr":"4/5",
-         "mac":"009D9AFFFE9AE2A4","lsnr":-10.5,"rssi":-145,"best_gw":"009D9AFFFE9AE2A4","battery":100,
+         "mac":"0200000000000001","lsnr":-10.5,"rssi":-145,"best_gw":"0200000000000001","battery":100,
          "appargs":"","pid":334,"netid":"470同频"}
         """;
 
@@ -42,7 +42,7 @@ class LegacyIngestRejectTest {
         jdbc.update("DELETE FROM tenants WHERE id='UNASSIGNED'");
         jdbc.update("MERGE INTO tenants (id,name) KEY(id) VALUES ('t1','测试租户')");
         jdbc.update("MERGE INTO devices (id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
-            "KEY(id) VALUES ('d1','t1','测试烟感','70B3D53AF001A24D','TBS-110','1号楼','UNKNOWN',FALSE)");
+            "KEY(id) VALUES ('d1','t1','测试烟感','0000000000000001','TBS-110','1号楼','UNKNOWN',FALSE)");
     }
 
     @Test
@@ -71,7 +71,7 @@ class LegacyIngestRejectTest {
     @Test
     void unknownDeviceIsStoredAsFailedWithRawPayload() throws Exception {
         jdbc.update("MERGE INTO tenants (id,name) KEY(id) VALUES ('UNASSIGNED','未分配')");
-        String raw = LORAWAN.replace("70B3D53AF001A24D", "FFFFFFFFFFFFFFFF");
+        String raw = LORAWAN.replace("0000000000000001", "FFFFFFFFFFFFFFFF");
         postBody("lorawan_turbo", raw).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("FAILED"))
             .andExpect(jsonPath("$.failure_code").value("UNKNOWN_DEVICE"));
@@ -80,7 +80,7 @@ class LegacyIngestRejectTest {
 
     @Test
     void unknownDeviceWithoutPlaceholderTenantIsQuarantinedWithRawPayload() throws Exception {
-        String raw = LORAWAN.replace("70B3D53AF001A24D", "FFFFFFFFFFFFFFFF");
+        String raw = LORAWAN.replace("0000000000000001", "FFFFFFFFFFFFFFFF");
         postBody("lorawan_turbo", raw).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("FAILED"))
             .andExpect(jsonPath("$.failure_code").value("UNKNOWN_DEVICE"));
@@ -102,7 +102,7 @@ class LegacyIngestRejectTest {
 
     @Test
     void omittedObservedAtIsStoredAsNull() throws Exception {
-        String raw = "{\"deveui\":\"70B3D53AF001A24D\",\"data\":\"B2B000130000E1\",\"fcnt\":991}";
+        String raw = "{\"deveui\":\"0000000000000001\",\"data\":\"B2B000130000E1\",\"fcnt\":991}";
         postBody("lorawan_turbo", raw).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT observed_at FROM legacy_ingest_messages", Object.class)).isNull();
     }

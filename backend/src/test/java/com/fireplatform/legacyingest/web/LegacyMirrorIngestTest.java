@@ -34,11 +34,11 @@ class LegacyMirrorIngestTest {
     private static final String INITIAL = "Mirror-" + UUID.randomUUID();
     private static final Path SPOOL_DIR = Path.of("target", "mirror-spool-test-" + UUID.randomUUID());
     private static final String LORAWAN = """
-        {"app":"backend","devaddr":"7001F91E","deveui":"70B3D53AF001A24D","data":"B2B000130000E1","fcnt":327,
+        {"app":"backend","devaddr":"00000001","deveui":"0000000000000001","data":"B2B000130000E1","fcnt":327,
          "port":1,"datetime":"2026-10-30T07:07:22Z","datr":"SF12BW125","freq":473.3,"codr":"4/5",
-         "mac":"009D9AFFFE9AE2A4","lsnr":-10.5,"rssi":-145,"best_gw":"009D9AFFFE9AE2A4","battery":100}""";
+         "mac":"0200000000000001","lsnr":-10.5,"rssi":-145,"best_gw":"0200000000000001","battery":100}""";
     private static final String LWM2M = """
-        {"upPacketSN":-1,"IMEI":"866055061646763","deviceId":"d632df53dd3e4a488530cb7efcff945a",
+        {"upPacketSN":-1,"IMEI":"000000000000001","deviceId":"00000000000000000000000000000001",
          "protocol":"lwm2m","messageType":"dataReport","timestamp":1793564579861,
          "payload":{"battery_value":100,"smoke_concentration":0},"serviceId":2}""";
     private static final String OCEAN = """
@@ -76,11 +76,11 @@ class LegacyMirrorIngestTest {
         bootstrap.run(new DefaultApplicationArguments());
         jdbc.update("INSERT INTO tenants(id,name) VALUES ('t1','镜像租户')");
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
-            "VALUES ('d1','t1','镜像烟感','70B3D53AF001A24D','TBS-110','1号楼','UNKNOWN',FALSE)");
+            "VALUES ('d1','t1','镜像烟感','0000000000000001','TBS-110','1号楼','UNKNOWN',FALSE)");
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
-            "VALUES ('d2','t1','镜像CAT1','1000130624B00110','JTY-GD-TCN2010-C','2号楼','UNKNOWN',FALSE)");
+            "VALUES ('d2','t1','镜像CAT1','0000000000000002','JTY-GD-TCN2010-C','2号楼','UNKNOWN',FALSE)");
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
-            "VALUES ('d3','t1','LwM2M','d632df53dd3e4a488530cb7efcff945a','JTY-GD-TCN1010','3号楼','UNKNOWN',FALSE)");
+            "VALUES ('d3','t1','LwM2M','00000000000000000000000000000001','JTY-GD-TCN1010','3号楼','UNKNOWN',FALSE)");
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
             "VALUES ('d4','t1','Ocean','ocean-1','TBS-N101','4号楼','UNKNOWN',FALSE)");
     }
@@ -143,7 +143,7 @@ class LegacyMirrorIngestTest {
 
     @Test void cat1AlarmAndFaultUseBodyMessageType() throws Exception {
         String alarm = """
-            {"deviceName":"1000130624B00110","deviceId":"1000130624B00110","messageType":"Alarm",
+            {"deviceName":"0000000000000002","deviceId":"0000000000000002","messageType":"Alarm",
              "deviceStateCode":"1001001","params":"{\\"deviceStateCode\\":\\"1001001\\",\\"deviceState\\":\\"火灾报警\\",\\"battery\\":75}",
              "ts":1793568000000}""";
         mvc.perform(post("/ingest/cat1/api/v1/formttl/alarms/telemetry")
@@ -164,7 +164,7 @@ class LegacyMirrorIngestTest {
     }
 
     @Test void lwm2mPrefersBusinessDeviceIdToModemImei() throws Exception {
-        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) VALUES ('modem','t1','Not the business identity','866055061646763','Other','Other room','UNKNOWN',FALSE)");
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) VALUES ('modem','t1','Not the business identity','000000000000001','Other','Other room','UNKNOWN',FALSE)");
         mvc.perform(post("/ingest/ttl/api/api/notify/v1/x/aep_turbo/telemetry")
                 .header("X-Ingest-Token", "mirror-secret")
                 .contentType(MediaType.APPLICATION_JSON).content(LWM2M)).andExpect(status().isAccepted());

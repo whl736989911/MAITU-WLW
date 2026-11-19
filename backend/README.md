@@ -18,6 +18,8 @@ bash scripts/run.sh
 
 运行包输出到`backend/target`并包含前端；启动本身无需Node。已有Ubuntu JDK21可用`JAVA_HOME`/`PATH`，项目本地工具在`.tools/linux`。`APP_PORT`/`APP_BIND_ADDRESS`沿现设置，默认回环8080；脚本不自动读取私密文件。bootstrap至多按显式配置创建平台管理员，不创建默认单位、客户、设备或模拟业务种子；无默认登录密码，已有用户不会在重启时被bootstrap重置。环境变量以[模板](<../.env.example>)为准，资源策略集中配置并启动校验，不把开关当集群活跃心跳。
 
+包含真实设备标识的私有回放样本不随源码发布。若需要运行 `LegacyIngestVectorTest` 的归档向量用例，设置 `LEGACY_APPENDIX` 为受控的解压目录（包含 `test-vectors/`）；不设置时仅跳过依赖归档的用例。已设置但缺少所需文件会导致用例失败。
+
 ## 部署与存储
 
 prod必须显式`APP_STORAGE=postgresql`，独立库和最小权限账号；设置`APP_DB_URL/APP_DB_USERNAME/APP_DB_PASSWORD`。通用认证来源应用worker、报警变更读取/发布/信号及真实通知均受各自配置与角色边界约束；默认发送/变更读取发布与信号关闭。启用真实外部渠道须按各自合同并经授权，不运行模拟业务。API与worker使用同库/稳定密钥，H2不作多进程共享生产库。Linux systemd以非root运行，私密环境文件由管理员保管，不自动安装/重启数据库服务。

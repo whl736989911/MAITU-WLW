@@ -61,7 +61,7 @@ class LegacyRound3ImportTest {
 
         String actor = jdbc.queryForObject("SELECT id FROM app_users WHERE username='admin'", String.class);
         var devices = importer.importDevices(UUID.randomUUID().toString(), List.of(), actor);
-        // 1,998 行里 1 行（1000130624B00894）标注单位 296，却引用单位 327 的场所 560；
+        // 1,998 行里 1 行标注单位 296，却引用单位 327 的场所 560；
         // 跨租户场所引用被拒绝并记录，不静默改租户。
         assertThat(devices.devices()).isEqualTo(1_997);
         assertThat(devices.aliases()).isEqualTo(3_994);

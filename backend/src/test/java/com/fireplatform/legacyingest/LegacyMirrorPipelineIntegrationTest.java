@@ -33,17 +33,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class LegacyMirrorPipelineIntegrationTest {
     static final String INITIAL = "Initial-" + UUID.randomUUID(), PASSWORD = "Changed-" + UUID.randomUUID();
     static final String LORAWAN = """
-        {"app":"backend","devaddr":"7001F91E","deveui":"70B3D53AF001A24D","data":"B2B000130000E1","fcnt":327,
+        {"app":"backend","devaddr":"00000001","deveui":"0000000000000001","data":"B2B000130000E1","fcnt":327,
          "port":1,"datetime":"2026-10-30T07:07:22Z","datr":"SF12BW125","freq":473.3,"codr":"4/5",
-         "mac":"009D9AFFFE9AE2A4","lsnr":-10.5,"rssi":-145,"best_gw":"009D9AFFFE9AE2A4","battery":100,
+         "mac":"0200000000000001","lsnr":-10.5,"rssi":-145,"best_gw":"0200000000000001","battery":100,
          "appargs":"","pid":334,"netid":"470同频"}""";
     static final String FORMTTL = """
-        {"deviceId":"70B3D53AF001A24D","deviceName":"70B3D53AF001A24D","platfromType":"lorawan_turbo",
+        {"deviceId":"0000000000000001","deviceName":"0000000000000001","platfromType":"lorawan_turbo",
          "productCategory":1,"productManufacturer":"Turboes","productName":"TBS-110底座式无线感烟报警器",
          "deviceStateCode":"1002045","deviceState":"心跳上报",
          "parseMsg":[{"method":"thing.event.heartbeat","params":[{"rssi":"-116","lsnr":"-5.3",
            "smoke_value":3,"temperature":24,"battery":100,"deviceState":"心跳上报","fcnt":778,
-           "gateway":"70900083","time":"2026-10-30 14:44:16"}]}]}""";
+           "gateway":"00000001","time":"2026-10-30 14:44:16"}]}]}""";
     @DynamicPropertySource static void env(DynamicPropertyRegistry r) {
         r.add("APP_BOOTSTRAP_USERNAME", () -> "admin");
         r.add("APP_BOOTSTRAP_PASSWORD", () -> INITIAL);
@@ -68,10 +68,10 @@ class LegacyMirrorPipelineIntegrationTest {
             .content(json.writeValueAsString(java.util.Map.of("current_password", INITIAL, "new_password", PASSWORD))))
             .andExpect(status().isNoContent());
         root = login("admin", PASSWORD, "management");
-        jdbc.update("INSERT INTO tenants(id,name) VALUES ('t1','独墅湖高教区')");
+        jdbc.update("INSERT INTO tenants(id,name) VALUES ('t1','合成测试单位')");
         jdbc.update("INSERT INTO tenants(id,name) VALUES ('UNASSIGNED','未分配')");
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) " +
-            "VALUES ('d1','t1','试点烟感','70B3D53AF001A24D','TBS-110','1号楼','UNKNOWN',FALSE)");
+            "VALUES ('d1','t1','试点烟感','0000000000000001','TBS-110','1号楼','UNKNOWN',FALSE)");
     }
 
     @Test void lorawanUplinkIsStoredVerbatimAndNeedsADecoder() throws Exception {
@@ -111,7 +111,7 @@ class LegacyMirrorPipelineIntegrationTest {
 
     @Test void formttlAlarmCodeCreatesOneFireAlarmAndRecoveryClearsTheDevice() throws Exception {
         String alarm = """
-            {"deviceId":"70B3D53AF001A24D","deviceName":"70B3D53AF001A24D","platfromType":"lorawan_turbo",
+            {"deviceId":"0000000000000001","deviceName":"0000000000000001","platfromType":"lorawan_turbo",
              "productCategory":1,"productManufacturer":"Turboes","productName":"TBS-110底座式无线感烟报警器",
              "deviceStateCode":"1001001","deviceState":"火灾报警",
              "parseMsg":[{"method":"thing.event.alarm","params":[{"deviceStateCode":"1001001","deviceState":"火灾报警","time":"2026-10-30 14:44:16"}]}]}""";
@@ -158,7 +158,7 @@ class LegacyMirrorPipelineIntegrationTest {
     }
 
     @Test void unknownDeviceIsKeptRatherThanDropped() throws Exception {
-        var body = LORAWAN.replace("70B3D53AF001A24D", "FFFFFFFFFFFFFFFF");
+        var body = LORAWAN.replace("0000000000000001", "FFFFFFFFFFFFFFFF");
         mvc.perform(post("/api/notify/v1/vector-token/lorawan_turbo/telemetry")
                 .contentType(MediaType.APPLICATION_JSON).content(body))
             .andExpect(status().isOk())
