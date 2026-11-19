@@ -2,7 +2,7 @@
 
 ## 最新约束
 
-本工程采用模块化单体，**整个当前工程仅支持Ubuntu/Linux**，当前Ubuntu24.04 LTS amd64；旧双系统工具/CI/部署支持已退役。最小运行依赖为Java21和数据库；前端构建后是静态文件，不需Node常驻。生产数据库PostgreSQL17；H2仅供开发和自动化测试，不能用于生产容量承诺。当前操作与实际Ubuntu验证分别见[部署](<ubuntu-deployment.md>)/[迁移验收](<ubuntu-only-migration.md>)。下文旧包/旧宿主成绩仅历史，不自动成为迁移后Linux出口。
+本工程采用模块化单体，仅支持 Ubuntu/Linux。运行依赖为 Java 21 和数据库；前端构建后是静态文件，不需 Node 常驻。生产使用 PostgreSQL 17，H2 仅用于开发和自动化测试。当前要求见[部署手册](ubuntu-deployment.md)，下文旧包与旧宿主结果仅供追溯。
 
 不强制Redis、EMQX、MinIO、Docker、WSL2。若真实设备直接连接MQTT，则需要经验证的MQTT接入服务；厂商云HTTP推送和轮询不依赖EMQX。当前模拟或通用HTTP捕获都不代表任何厂家协议已支持。
 
@@ -14,7 +14,7 @@ B1持久发布与B2票/permit/同node native head采样均保持原模型；新�
 
 客户端supervisor随原panel懒加载，只由当前手动首valid后的明确用户选择创建一次性计划；已取得B2 connect_timeout_ms限定policy的status/body期限。click T0钉window，成功/心跳不重置N或窗口。重试从当前同基线HTTP C拿anchor，每次重新POST单用票，并保每阶段owner/AE/baseline/attempt/monotonic期限围栏。末次成功后保原healthy通道但终止retry计划，后续head/AUTH仍走原B2。stop/expiry只撤未确认候选与自己的timer/fetch；不补拉、改统计/实体/复核或存储opt-in。
 
-四新增env参数默认flagfalse；配置快照不是服务端授权/租约，也不能作为即时吊销旧plan的kill switch。真正授权/连接cap继续由B2服务端现范围约束。D896候选596/34向量虽全0，Root追加200头后body deadline误按retry的缺失反例，旧源actual1F后task45按HTTP Response分界窄修（含status前已知stage绝对期限）；修后C8CE完整597及新双profile真实TCP/Chrome已0，原32也同C8CE原flags全部0，最终597/34/6原图/只自有清理闭合并保留既存PG18，不复用D896；透明HTTP1测试relay仅造真实EOF/reset/原生1006，不能变成WSS/TLS/LB/HA或容量方案。详[合同](<alarm-change-reconnect-contract.md>)/[最新验证](<verification.md>)。
+四项环境开关默认关闭。客户端配置快照不是服务端授权、租约或撤销信号；实际连接权限和并发限制仍由服务端控制。HTTP 在响应头之前和之后采用不同重连判断，均有截止时间。测试中的透明 HTTP/1 relay 仅覆盖 EOF、连接重置和浏览器 1006，不证明 WSS、TLS、负载均衡、HA 或容量。详见[重连合同](alarm-change-reconnect-contract.md)。
 
 ## 目标模块
 
@@ -32,7 +32,7 @@ P1/P2实现身份、配置、设备与模拟报警，P3增加独立product领域
 
 P7a新增notification叶子域，持有加密联系人/key-guard、SIMULATION不可变正文模板、单位规则/接收人、dispatch/record/attempt/history。通过device→alarm公开只读加锁端口确认模拟身份与当前人工状态，不写旧业务表；新权限单独委派，客户仅安全记录投影。为纯fake选择单record短事务：coord→actor→tenant→配置→device→alarm→record顺序锁、纯计算与attempt/result/history/audit原子提交，无网络/文件/脚本副作用或外呼lease。当前全局安全coord串行是吞吐限制；不能把这个函数直接替换为真实provider联网，生产外呼必须另外实现事务外调用、持久发送尝试、租约fence和UNCERTAIN对账。原P5真实DB租约fencing不改变。
 
-P7b1在此叶子域增加单位自动policy/immutable changes-sealed plan/intent三表。alarm定义单个必需同步AlarmCreatedParticipant，notification实现只做同原Tx无锁capture；没有下层import叶子、Spring异步/afterCommit或可空listener。P1先新增coord公开围栏再旧actor/tenant/device；P5保持既有coord先行，实际连接必须READ_COMMITTED并拒绝加入外RR。策略保存时封存完整资源及授权代数，FIRE只复制/compare，不重新批准；关闭/未配置/source flagoff为terminalSKIPPED，不扫旧alarm或回填V10以前事实。planner与record正常前置fence、最后intent/record锁，纯DB writer与ack/audit同事务；已有dispatch只关联优先，自动SYSTEM与授权owner分离，manual不读自动epoch。本机坏key/flagoff暂停且候选不挡manual。全部只模拟，完整包/原生PG/Chrome实际出口见[验证记录](<verification.md>)，设计本身不是生产外呼或跨机器可靠性证明。
+历史通知自动化在报警事务中仅通过同步 `AlarmCreatedParticipant` 捕获通知意图，不在持锁事务里发送。授权代数、事件范围和停用状态影响计划是否可执行；计划与人工发送互不阻塞。模拟设计只能说明本地事务行为，不能证明真实外呼或跨机器可靠性。
 
 ## 运行角色演进
 
@@ -92,9 +92,9 @@ AlarmWorkbenchFilter集中验证/规范query，字面SQL LOWER+LIKE转义，enum
 
 关联报警需device:read+alarm:read，经shared ParameterTargets由独立DeviceParameterTargets核对父归属，alarm不直接依赖device/产生反向循环。父归属、默认条数、DB时间、同一tenant+device+用户filter的SQL聚合与页均在同一实际只读RR，固定五查询；不按名称/EUI匹配、不锁行或在Java取全库。新device_id范围不塞进旧六filters，旧全单位工作台wire/权限/四查询保留。未知或别单位设备404而不是空列表，拒绝仍记录原安全DENIED；成功GET不写业务/审计/幂等。
 
-前端详情与API/strict decoder独立lazy：parseJsonDocument拒重复/非有限，原始span逐个检查revision/版本/策略/页/统计/报警revision普通安全整数字面，保留decimal原文，不把parse舍入当正确。device facts、报警历史名称地址与两次HTTP的as_of分清；独立alarm权限且显式读，不挂review/history/notification子界面、不借其它目录。精确北京时间文本验证后显式+08，实际server UTC条件独立显示；关闭/刷新设备/单位/对象/权限代数清理关联与草稿，迟到响应不可恢复。合同见[设备详情](<device-detail-contract.md>)。
+前端详情与 API 解码独立按需加载。版本和修订等字段必须为安全整数，数值保留原始小数精度。设备当前事实与历史告警快照分别显示；报警须独立权限。设备、单位、权限变化时清理关联内容与草稿，不允许迟到响应恢复旧选择。详见[设备工作台合同](device-workbench-contract.md)。
 
-Root新模块同D3包已实际H2/PG/Chrome/严格390通过，原生PG私有clock gate仅属合成验收仪表（结束后撤回），观测实际GET RR跨并发提交及第二API读配置；全schema成功读与仅DENIED拒绝分开核对。完整163/239不是跨机器/真实厂商/容量证明；最后旧链和总清理见[验证记录](<verification.md>)。
+历史隔离验收覆盖 H2、PostgreSQL 的只读快照和浏览器窄屏；不代表当前构建、生产并发或真实厂商验收。
 
 ## P8a2显式设备筛选工作台
 
@@ -102,7 +102,7 @@ Root新模块同D3包已实际H2/PG/Chrome/严格390通过，原生PG私有clock
 
 五个AND条件只当前保存name/EUI/address字面、连接、物理、接入及三态模拟标记。false须显式boolean/绑定参数，present空值400，不宽松coerce。九桶在全部匹配页分别按连接三分区、物理三分区、模拟二分区，不能把未上报算离线、UNKNOWN算正常、FIRE算人工未处理，或non_simulated当已接厂家。固定版本保存元数据不追latest。成功读零业务/审计/幂等写；拒绝安全DENIED另验。
 
-默认基础列表不改，用户显式打开高级才lazy加载新API/UI，基础hook disabled/abort、只留一表；高级仅独立P8a1详情，写/迁移/历史继续原基础入口。切换清条件和对象、返回basic默认重查；草稿/已应用/server条件分开，晚scope/页不可回填。两新lazy读路径共享原raw-span十七字段安全Row验证，保持旧P8a1额外字段白名单丢弃/旧P6行为；页、九统计、Row整数均验原词法并保decimal。新WB-only table marker/LEGACY标签中性，默认旧表不变。实现及259前端已冻结，Root完整175与CBE整包新H2/PG/真实双端Chrome/390首次全0，同CBE旧16/10链亦全0，14:39:56+08总清理核验0；合计新旧28有限运行阶段，并非实时推送或生产认证。见[合同](<device-workbench-contract.md>)与[验证](<verification.md>)。
+高级列表由用户主动打开，按需加载并取消旧查询；切换时清除条件、记录选择及过时响应。高级与基础表使用同一组读取权限和参数校验，编辑、迁移和历史仍走基础入口。详见[设备工作台合同](device-workbench-contract.md)。
 
 ## P8b1持久报警变更提示边界
 
@@ -112,7 +112,7 @@ alarm自有V11三表：独立publisher coord、tenant head和outbox。AlarmTrace
 
 前端显式H→专属nonce/query/generation的旧工作台validator兼容可见成功ACK→手动范围分页，零默认暗读/轮询/patch。父dirtyEpoch独立游标、跨panel关闭保留，老WB ACK不能抹新提示；scope/session/权限变化销毁范围，复核草稿与原直接CAS/幂等不变。新协议独立raw/Long/canonical检查；旧shared/P6 decoder不被借机重写或升级词法保证。
 
-有限PG仪表只在自有initdb：低UUID/旧时间/LongMAX是明确私有publisher输入模型；真实HTTP capture INSERT故障全表rollback；coord事务结束屏障后单快照核跨tenant MAX批回滚；精确private gate+DB/user/backend_start PID的连接终止与pure client kill unknown-COMMIT分开，不假称client death必rollback。alias普通角色仅继承现表owner权限、不是继承SUPERUSER；自定义clock仅验actual server只读RR、跨发布的旧head/page，pending 1→0与3/4查询预算另由JUnit组合证明。不以data hash冒称角色/函数/序列或数据库断电验证。合同/完整出口见[变更合同](<alarm-changes-contract.md>)与[验证记录](<verification.md>)。
+连接中止和客户端在 COMMIT 前后消失是不同的故障条件；未知提交结果不能标记为确定回滚。历史 PostgreSQL 故障仪表仅用于隔离测试，数据摘要不证明角色、函数、序列或数据库断电可靠性。详见[报警变更合同](alarm-changes-contract.md)。
 
 ## P8b2显式head信号边界（本地有限验证完成）
 
@@ -122,10 +122,10 @@ head读取仅feed-head单SELECT、实际RO/JDBC RR，无pending COUNT/业务表/
 
 新WS owner/连接epoch与HTTP operation/C/T独立；同baseline max(有效HTTP C,有效WS W)只去重，普通HB/信号不抹草稿、不自动读或重连。只有当前正确协议精确授权关闭才建authorityEpoch屏障，独立dirty并封闭旧行/卡/摘要/Sheet/旧回调，显式恢复actual-start+本次finally completed与原WB validator合取。所有network/协议/票据未确认不冒充撤权。source新增guarded bootstrap fetch只在当前完整owner和attempt成立时处理401/body，原共享request不借机改变。
 
-同origin不等于同API node，进程本地票需要单API或粘性路由；独立publisher通过持久head可读，不是ticket共享/跨机HA。浏览器/网络缓冲不能保证彻底擦票或撤权提交后零在途帧；反代需要屏蔽敏感subprotocol header日志。Runtime已以3个确定可交错模型旧3F/修后12全过，极短Connection状态锁与dispatch owner同组发布phase/start、expiry同锁先设closing fence，锁内没有JDBC/JSON/network/execute/registry；不据此归因历史native关闭。最终CDBA完整538、新双存储native/4Chrome/6原图与同包原H218/PG12共32阶段全过，00:42:55+08资源清理只读核验0、既存PG18保留，见[信号合同](<alarm-change-channel-contract.md>)与[验证记录](<verification.md>)，不作生产/WSS/代理/容量保证。
+同域名不等于同 API 节点。进程本地信号票需要单 API 或粘性路由；持久 head 可跨发布进程读取，但不会共享信号票。反代不应记录敏感 subprotocol 请求头。浏览器/代理缓冲可能在撤权后仍有在途帧。详见[信号合同](alarm-change-channel-contract.md)，不作为生产 WSS、代理或容量保证。
 
 ## 当前验证边界
 
 Windows是当前开发宿主。Java和Maven使用项目内便携工具，不修改系统安装。Docker客户端存在但引擎未运行，因此不能把容器测试当作已完成。
 
-Windows构建、H2测试/HTTP/Chrome、原生PostgreSQL17.11的prod配置P2/P3/P4a、P5a多JVM租约/worker崩溃恢复及P3b1参数继承/审计回滚/第二API读值、P6a1 V7→V8迁移基线/轨迹SQL与审计回滚/轨迹已写后租约CAS失败回滚/双端详情，以及P6a2同条件聚合与分页/显式微秒时间边界/最小alarm:read/零业务写/UTC浏览器双端与390页面均已实测。P7a额外实测135后端/184前端、H2与PG独立API/双worker、持久phone加密与key-guard、SQL完成故障原子回滚、实际rule due/有限重试/复核抑制/代数围栏、双端Chrome四管理入口/客户最小授权及390px；仍仅purefake，不能推定真实外呼或自动生产调度可靠性。P7b1进一步在最终CFA完整包实际151后端/215前端及H2十五/原生PG九阶段全0，含新FIRE原子意图、两worker、capture/planner/原审计与末次CAS故障回滚、停启旧epoch不复活、已有manual优先、坏key暂停不挡manual、真实最小新read显式未核验ID/未知403恢复/零旧目录、两端Chrome/390稳定布局；全部进程与PG标记清理并保持原hash。详见[验证记录](<verification.md>)。Linux运行、PG已有生产数据升级、数据库断电/备份恢复、跨机器消费者尚未验收。正式接入源与阿里云暂不调用，禁止发送真实电话或短信。
+历史测试不作为当前源码、上线或物理烟感设备验收凭证。发布前须在当前 Ubuntu 构建上验证应用和浏览器路径，在独立 PostgreSQL 上演练备份、升级、恢复；真实厂商投递或收费通知在单独授权的环境验收。
