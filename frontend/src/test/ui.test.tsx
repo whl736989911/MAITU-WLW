@@ -12,15 +12,19 @@ import { alarm, customer, management, response } from './fixtures'
 
 beforeEach(() => useSession.getState().clear())
 describe('中文展示与页面权限', () => {
-  it('客户设备列表从接口保留最高优先级状态，不展示故障明细', async () => {
+  it.each([
+    { online: 'OFFLINE', customerStatus: 'OFFLINE', label: '离线', business: [{ code: 'FAULT', label: '防拆故障' }] },
+    { online: 'UNKNOWN', customerStatus: 'UNKNOWN', label: '状态未确认', business: [] },
+    { online: 'UNKNOWN', customerStatus: 'FIRE', label: '报警', business: [{ code: 'FIRE', label: '报警' }, { code: 'FAULT', label: '防拆故障' }] },
+  ])('客户设备列表显示 $label，不展示业务明细', async ({ online, customerStatus, label, business }) => {
     useSession.getState().login(customer, 'customer')
     const row = { id: 'd1', name: '烟感', device_eui: null, model: null, address: null, connectivity: 'UNKNOWN', physical_state: 'FIRE', battery_percent: null, last_message_at: '2026-10-01T00:00:00Z',
       battery_policy: { parameter_key: 'battery_low_threshold_percent', metric_key: 'battery_percent', unit: '%', status: 'NOT_CONFIGURED', comparator: null, threshold: null, source_scope: 'NONE', source_id: null, source_revision: 0, evaluated_at: '2026-10-30T00:00:00Z' },
-      status_display: { customer_status: 'OFFLINE', online_status: 'OFFLINE', business_statuses: [{ code: 'FIRE', label: '报警' }, { code: 'FAULT', label: '防拆故障' }] } }
+      status_display: { customer_status: customerStatus, online_status: online, business_statuses: business } }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [row], total: 1, page: 1, size: 20 })))
     render(<DeviceTable items={(await api.devices(1)).items}/>)
-    expect(screen.getAllByText('离线')).toHaveLength(1)
-    expect(screen.queryByText('报警')).not.toBeInTheDocument()
+    expect(screen.getAllByText(label)).toHaveLength(1)
+    if (customerStatus !== 'FIRE') expect(screen.queryByText('报警')).not.toBeInTheDocument()
     expect(screen.queryByText('防拆故障')).not.toBeInTheDocument()
   })
   it('null显示未上报，真实0%保留为0%', () => {

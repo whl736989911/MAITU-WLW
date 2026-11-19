@@ -19,9 +19,9 @@ export interface OpsOverview {
 export interface Summary { device_total: number | null; online: number | null; offline: number | null; unknown_connectivity: number | null; unactivated: number | null; today_alarms: number | null; unhandled_alarms: number | null; low_battery: number | null }
 export interface BatteryLowThreshold { parameter_key: 'battery_low_threshold_percent'; metric_key: 'battery_percent'; unit: '%'; comparator: 'LT' | 'LTE'; threshold: number; threshold_json?: string }
 export interface BatteryPolicy { parameter_key: 'battery_low_threshold_percent'; metric_key: 'battery_percent'; unit: '%'; status: 'NOT_CONFIGURED' | 'NO_DATA' | 'LOW' | 'NORMAL'; comparator: 'LT' | 'LTE' | null; threshold: number | null; threshold_json?: string; source_scope: 'NONE' | 'PRODUCT_VERSION' | 'DEVICE'; source_id: string | null; source_revision: number; evaluated_at: string }
-export type DeviceStatusCode = 'OFFLINE' | 'FIRE' | 'DISABLED' | 'SHIELDED' | 'FAULT' | 'ONLINE' | 'UNACTIVATED'
+export type DeviceStatusCode = 'OFFLINE' | 'FIRE' | 'DISABLED' | 'SHIELDED' | 'FAULT' | 'ONLINE' | 'UNACTIVATED' | 'UNKNOWN'
 export interface DeviceStatusDisplay {
-  online_status: 'ONLINE' | 'OFFLINE' | 'UNACTIVATED'
+  online_status: 'ONLINE' | 'OFFLINE' | 'UNACTIVATED' | 'UNKNOWN'
   customer_status: DeviceStatusCode
   business_statuses: { code: 'FIRE' | 'DISABLED' | 'SHIELDED' | 'FAULT'; label: string }[]
 }

@@ -33,7 +33,7 @@ export const deviceColumnDefinitions: { key: DeviceColumnKey; label: string }[] 
 ]
 export const defaultDeviceColumns: DeviceColumnKey[] = ['eui', 'name', 'placement', 'battery', 'last']
 export const configurableDeviceColumns = deviceColumnDefinitions.filter(({ key }) => key !== 'customer' && key !== 'online' && key !== 'business')
-const statusText: Record<DeviceStatusCode,string> = { FIRE: '报警', OFFLINE: '离线', DISABLED: '禁用', SHIELDED: '屏蔽', FAULT: '故障', ONLINE: '在线', UNACTIVATED: '未激活' }
+const statusText: Record<DeviceStatusCode,string> = { FIRE: '报警', OFFLINE: '离线', DISABLED: '禁用', SHIELDED: '屏蔽', FAULT: '故障', ONLINE: '在线', UNACTIVATED: '未激活', UNKNOWN: '状态未确认' }
 
 export function DeviceStatusBadge({ code, label }: { code?: DeviceStatusCode; label?: string }) {
   const tone = code === 'FIRE' ? 'danger' : code === 'ONLINE' ? 'success' : code === 'FAULT' ? 'warning' : 'neutral'
