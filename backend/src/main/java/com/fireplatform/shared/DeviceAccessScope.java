@@ -10,6 +10,7 @@ public interface DeviceAccessScope {
     }
 
     Filter predicate(String actorId, String tenantColumn, String deviceColumn);
+    Filter historicalPredicate(String actorId,String tenantColumn,String deviceColumn,String placeColumn);
     Filter allPredicate(String actorId, String tenantColumn);
     /** Place-level target filter: ALL_TENANT, or a PLACE_SUBTREE containing the place or one of its ancestors. */
     Filter placePredicate(String actorId, String tenantColumn, String placeColumn);

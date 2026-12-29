@@ -16,7 +16,7 @@
 
 - 新PLATFORM-only `sim-cards:read`/`sim-cards:write`，当前启用单位grant仍独立。无客户路由/客户默认权，不以device:read/write替代SIM权限。
 - V14仅对既有id=bootstrap-admin、PLATFORM且is_protected=TRUE的保护根账户幂等补这两权，沿V12模式；其它平台用户只经现委派权限/管理上界显式获得，不重置密码/会话/旧权。新初始化随集中PLATFORM_PERMISSIONS消费。
-- 写/create/edit/replay必须同时具备当前`sim-cards:read`与`sim-cards:write`（完整回执含不可改ICCID），不自动授读，write-only403，不改变旧分组write-only语义。沿ManagementGuard当前身份/受众/单位/双权限/当前密码和安全协调锁，READ_COMMITTED、CAS与独立`sim-card-create`/`sim-card-edit`幂等namespace；fresh双权限验证在协调锁内、先于replay，密码不进fingerprint/报告/日志。未知写结果不自动重试。
+- 写/create/edit/replay必须同时具备当前`sim-cards:read`与`sim-cards:write`（完整回执含不可改ICCID），不自动授读，write-only403，不改变旧分组write-only语义。沿ManagementGuard当前身份/受众/单位/双权限和安全协调锁，READ_COMMITTED、CAS与独立`sim-card-create`/`sim-card-edit`幂等namespace；fresh双权限验证在协调锁内、先于replay，密码不进fingerprint/报告/日志。未知写结果不自动重试。
 - 同Tx写卡当前信息、追加唯一revision维护快照、既有idempotency与audit。任何history/audit/idem失败全回滚。新audit action沿旧UNCLASSIFIED投影，不扩原安全审计闭集或伪造完整取证。
 
 ## 3. 冻结模型
@@ -38,7 +38,7 @@
 - 新写局部strict JSON，拒重复/未知键、除两个明确日期外的null、词法数字coercion、错误Content-Type与写query；沿统一`{code,message,request_id}`安全错误，不返SQL/驱动异常/堆栈。
 - 固定Card精确15字段：`id,tenant_id,iccid,carrier_name,installation_form,replaceability,management_party,fee_responsibility,reported_operator_status,expires_on,evidence_at,source_note,information_source,revision,recorded_at`。两个业务日期可null，其它非null；形态REMOVABLE、来源MANUAL固定。recorded_at为最近一次维护的数据库时间（沿DatabaseTime.now微秒），不是建档/运营商同步时间；原建档时间在history revision0保存。
 - HistorySnapshot为上述15字段加`change_id,operation`（CREATE/EDIT），精确17字段；id仍是card id，不是change id。CardPage精确items/total/page/size四字段；ChangesPage精确card/items/total/page/size五字段，card是当前Card15对象，与history/items/total同RR快照；snapshot.id/tenant/iccid须同card，change_id完整小写UUID且同页唯一，revision同页唯一/DESC且≤card.revision，CREATE恰revision0、EDIT>0，不按recorded_at重排。所有公开数据不含actor用户目录；源异常/null/重复/资源超界不能返回似是而非的200。
-- POST精确10字段：iccid、carrier_name、replaceability、management_party、fee_responsibility、reported_operator_status、expires_on、evidence_at、source_note、actor_password。PUT同样10字段但去iccid加expected_revision。所有键必须出现，只有两个日期允许null；carrier_name/source_note允许空串。expected_revision仅原始JSON安全整数，不接小数/exponent/字符串。idempotency header沿原规则，独立操作namespace。
+- 写入字段见 [SimCardInputs](../backend/src/main/java/com/fireplatform/simcard/SimCardInputs.java)。所有键必须出现，只有两个日期允许null；carrier_name/source_note允许空串。expected_revision仅原始JSON安全整数，不接小数/exponent/字符串。idempotency header沿原规则，独立操作namespace。
 - expires_on为`YYYY-MM-DD`真实Gregorian日历日期（0001..9999）或null，SQL DATE，无时区，不隐式合成午夜/日末。evidence_at输入为四位年份0001..9999 UTC `Z`、秒必需、最多6位小数或null；严格真实日历，不收offset/epoch/无时区字符串。evidence_at与recorded_at输出规范固定6位小数UTC Z，精度至微秒；前端不经Number/Date毫秒往返截断。未知绝不填当前/永久，不加未来/到期/滞后/提醒天数等未经确认业务限制。
 - 列表只台账ICCID/carrier_name/source_note字面包含（沿LiteralLike，大小写不敏感、!/%/_非通配），不查设备/联系人/产品/全局单位目录；ORDER BY id ASC。详情无query；history只page/size，ORDER BY revision DESC，null不冒空信息。
 - GET与两写成功精确200+相应DTO，不泛认其它2xx；创建回执revision0，编辑回执expected_revision+1且规范业务字段匹配。回执仅提交当时快照，清旧相关事实后让用户显式刷新，不能patch成现在。evidence输入`.1Z`与`.100000Z`统一规范fixed6Z构成同一canonical意图；字符串Java trim/空串/枚举/日期均先规范，fingerprint含tenant/op/target/revision/全部业务字段，不含密码/展示/DB记录时间；所有nullable fingerprint禁用会NPE的List.of。
@@ -48,8 +48,8 @@
 
 - 管理端仅当前sim-cards:read显示独立lazy入口；写按钮另需write，不为只写者暗授读。客户无入口或请求；不伪造内置卡tab或绑定按钮。
 - 新组件复用现identity/scope/分页/tenant选择/样式；严格解码/完整body前后owner屏障；当前403不logout，旧scope body/reject/finally不得写新scope。
-- 敏感写密码确认、busy防双击、CAS与原payload/idempotency。unknown/400/409仅原有效owner内保草稿与canonical意图，禁止自动重试/刷新；正常同owner同canonical创建即使取消/关闭/显式读刷新仍复用原key，密码不入fingerprint。409关闭重开不洗gate，必须显式成功重读当前详情revision（创建则成功列表重读）后允许重开，不能用读到相同字段证明旧未知写成功；history不得充当前CAS。
-- 当前403/404是feature scope未确认，清全部当前数据/PW/表单草稿/intent并本地gate，不猜密码错、不logout；只有显式重读成功、严格DTO及完整owner/op核验完成才解除gate，建立新feature生命周期，不能在GET开始时解除。旧pending回调不得影响新生命周期，unknown key不承诺跨已销毁owner复用。完整当前owner的401才清session；换单位/撤权/离页/改密unmount强制销毁数据与PW/草稿/intent，不让旧reject/body/finally碰新owner。
+- 敏感写二次确认、busy防双击、CAS与原payload/idempotency。unknown/400/409仅原有效owner内保草稿与canonical意图，禁止自动重试/刷新；正常同owner同canonical创建即使取消/关闭/显式读刷新仍复用原key。409关闭重开不洗gate，必须显式成功重读当前详情revision（创建则成功列表重读）后允许重开，不能用读到相同字段证明旧未知写成功；history不得充当前CAS。
+- 当前403/404是feature scope未确认，清全部当前数据/表单草稿/intent并本地gate，不logout；只有显式重读成功、严格DTO及完整owner/op核验完成才解除gate，建立新feature生命周期，不能在GET开始时解除。旧pending回调不得影响新生命周期，unknown key不承诺跨已销毁owner复用。完整当前owner的401才清session；换单位/撤权/离页/改密unmount强制销毁数据与PW/草稿/intent，不让旧reject/body/finally碰新owner。
 - 日期是手工记录、未认证状态标签与“不改设备/未同步/无续费提醒”提示可见；技术约束不做成普通客户可任意放大的业务开关。
 
 ## 6. 旧测耦合：先RED再最窄派生

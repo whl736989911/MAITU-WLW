@@ -6,6 +6,7 @@ export interface DeliverySnapshot { destination_masked: string | null; destinati
 export interface DeliveryReceipt { state: ReceiptState; reason: string | null; provider_status: string | null; provider_code: string | null; revision: number; first_observed_at: string; last_observed_at: string }
 export interface DeliveryEligibility { queryable: boolean; reason: string | null }
 export interface Delivery {
+  occurrence_key?: string; installation_address?: string | null; settlement_state?: 'RESERVED' | 'CHARGED' | 'RETURNED' | null
   id: string; tenant_id: string; event_kind: 'FIRE' | 'FAULT'; source_kind: 'ALARM' | 'RAW_FAULT' | 'LEGACY_FAULT'; source_id: string
   alarm_id: string | null; device_id: string; contact_id: string; channel: 'SMS' | 'VOICE' | 'WECHAT'; attempt_no: number
   status: 'PENDING' | 'SENT' | 'FAILED' | 'UNKNOWN' | 'SUPPRESSED' | 'RESOURCE_UNAVAILABLE'

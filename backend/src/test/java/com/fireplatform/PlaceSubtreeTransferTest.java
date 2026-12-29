@@ -48,11 +48,15 @@ class PlaceSubtreeTransferTest {
     Map<String,Object> input(JsonNode p){var b=new LinkedHashMap<String,Object>();b.put("target_tenant_id","tenant-b");b.put("target_parent_id",null);b.put("expected_revision",p.get("revision").asLong());b.put("snapshot",p.get("snapshot").asText());b.put("reason","Approved full ownership cutover");b.put("confirm_active_risks",false);return b;}
     JsonNode transfer(JsonNode p,String key) throws Exception {return f.body(f.call(HttpMethod.POST,"/api/management/places/"+f.placeId+"/transfer",f.root,"tenant-a",key,input(p)).andExpect(status().isOk()));}
     @Test void transfersBeyondOnePagePreservesHistoryAndAliasAndReplaysExactly() throws Exception {
+        jdbc.update("INSERT INTO installation_points(id,tenant_id,place_id,address) VALUES('shared-point','tenant-a',?,'Fixture address')",child);
+        for(int i=0;i<2;i++) jdbc.update("INSERT INTO device_assignments(id,tenant_id,device_id,kind,point_id,place_id,address,action,operation_id) VALUES(?,'tenant-a',?,'POINT','shared-point',?,'Fixture address','BASELINE',?)",id(i),id(i),child,id(i));
         var p=preview();assertThat(p.get("places_count").asLong()).isEqualTo(2);assertThat(p.get("devices_count").asLong()).isEqualTo(25);
         var first=transfer(p,"subtree-full-once");var replay=transfer(p,"subtree-full-once");assertThat(replay).isEqualTo(first);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE tenant_id='tenant-a' AND device_eui LIKE 'subtree-eui-%' AND archived_at IS NOT NULL",Long.class)).isEqualTo(25);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE tenant_id='tenant-b' AND device_eui LIKE 'subtree-eui-%' AND archived_at IS NULL",Long.class)).isEqualTo(25);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM place_transfer_nodes",Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(DISTINCT point_id) FROM device_assignments WHERE tenant_id='tenant-b' AND current_slot=1",Long.class)).isEqualTo(24);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM device_assignments WHERE point_id='shared-point' AND ended_at IS NOT NULL",Long.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM device_transfers",Long.class)).isEqualTo(25);
         assertThat(jdbc.queryForObject("SELECT tenant_id FROM device_aliases WHERE id='subtree-alias'",String.class)).isEqualTo("tenant-b");
         assertThat(jdbc.queryForObject("SELECT source_device_id FROM device_transfer_alias_history WHERE alias_id='subtree-alias'",String.class)).isEqualTo(id(0));

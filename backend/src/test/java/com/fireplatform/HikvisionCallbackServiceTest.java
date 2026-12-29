@@ -127,6 +127,8 @@ class HikvisionCallbackServiceTest {
         worker.tick();
         var current=callbacks.receipts(1,20).items().getFirst();
         assertThat(current.state()).isEqualTo("PARTIAL");assertThat(current.error_code()).isEqualTo("RESOURCE_NOT_DISCOVERED");assertThat(current.revision()).isEqualTo(3);
+        assertThat(current.submitted_records()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT apply_error FROM hikvision_raw_records WHERE external_device_id='not-yet-discovered' AND stream_kind='MONITOR'",String.class)).isEqualTo("PENDING_ASSIGNMENT");
         var replay=callbacks.reparse(actor,initial.id(),key,input,"replay-original");
         assertThat(replay).isEqualTo(queued);
         assertThat(callbacks.receipts(1,20).items().getFirst().reparse_count()).isEqualTo(1);

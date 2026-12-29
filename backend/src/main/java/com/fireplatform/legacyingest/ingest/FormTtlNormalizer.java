@@ -36,16 +36,18 @@ public class FormTtlNormalizer implements LegacyIngressNormalizer {
                 JsonNode first = NormalizerSupport.object(value instanceof JsonNode node ? node : null);
                 OffsetDateTime time = firstTime(first, "time");
                 if (time == null) time = firstTime(body, "ts", "timestamp");
-                if (time == null) time = firstTime(platformMsg, "timestamp", "ts");
+                if (time == null) time = firstTime(platformMsg, "timestamp", "ts", "time");
                 if (observed == null) observed = time;
-                if (battery == null) battery = NormalizerSupport.decimal(first, "battery");
+                if (battery == null) battery = battery(first);
                 events.add(NormalizerSupport.event(mapper, kind, method, value, time));
             }
         } else if (body.has("params") || messageType != null) {
-            // CAT1：params 可为双重 JSON 字符串；ts 和 platformMsg.timestamp 是源信封时间。
+            // CAT1：params 可为双重 JSON 字符串；platformMsg.time 是旧网关使用的源时间。
             Object value = paramsValue(body.path("params"));
-            String bodyType = NormalizerSupport.text(body, "messageType");
-            String method = methodFor(bodyType != null && !bodyType.isBlank() ? bodyType : messageType);
+            String bodyType = firstText(body, "messageType");
+            // /alarms 是共用的 CAT1 回调，路径本身不证明告警。
+            if (bodyType == null && !"alarms".equalsIgnoreCase(messageType)) bodyType = messageType;
+            String method = methodFor(bodyType);
             JsonNode first = NormalizerSupport.object(value instanceof JsonNode node ? node : null);
             String stateCode = firstText(first, "deviceStateCode");
             if (stateCode == null) stateCode = NormalizerSupport.text(body, "deviceStateCode");
@@ -59,11 +61,10 @@ public class FormTtlNormalizer implements LegacyIngressNormalizer {
             }
             OffsetDateTime time = firstTime(body, "ts");
             if (time == null) time = firstTime(body, "timestamp");
-            if (time == null) time = firstTime(platformMsg, "timestamp", "ts");
+            if (time == null) time = firstTime(platformMsg, "timestamp", "ts", "time");
             if (time == null) time = firstTime(first, "time");
             observed = time;
-            battery = NormalizerSupport.decimal(first, "battery");
-            if (battery == null) battery = NormalizerSupport.decimal(first, "battery_value");
+            battery = battery(first);
             events.add(NormalizerSupport.event(mapper, selectedKind, method, value, time));
         }
         return new Parsed(id, null, null, observed, battery, selectedKind, false, List.copyOf(events));
@@ -83,6 +84,11 @@ public class FormTtlNormalizer implements LegacyIngressNormalizer {
         return Map.of();
     }
 
+    private static BigDecimal battery(JsonNode node) {
+        BigDecimal value = NormalizerSupport.decimal(node, "battery");
+        return value == null ? NormalizerSupport.decimal(node, "battery_value") : value;
+    }
+
     private static OffsetDateTime firstTime(JsonNode node, String... keys) {
         for (String key : keys) {
             OffsetDateTime time = NormalizerSupport.time(NormalizerSupport.text(node, key));
@@ -96,7 +102,7 @@ public class FormTtlNormalizer implements LegacyIngressNormalizer {
         if (value.contains("fault") || value.contains("故障")) return "thing.event.fault";
         if ((value.contains("recover") || value.contains("恢复")) && (value.contains("alarm") || value.contains("fire") || value.contains("火警") || value.contains("报警"))) return "thing.event.alarmRecovery";
         if (value.contains("alarm") || value.contains("火警") || value.contains("警报")) return "thing.event.alarm";
-        if (value.contains("heartbeat") || value.contains("心跳")) return "thing.event.heartbeat";
+        if (value.contains("heartbeat") || value.equals("hearbeat") || value.contains("心跳")) return "thing.event.heartbeat";
         if (value.contains("param") || value.contains("参数")) return "thing.event.param";
         if (value.contains("offline") || value.contains("离线")) return "thing.event.offline";
         return "thing.event.other";

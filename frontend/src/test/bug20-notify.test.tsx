@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { useSession } from '@/lib/store'
 import { NotificationRechargePage } from '@/pages/notification-recharge'
 import { NotificationProviderPage } from '@/pages/notification-provider'
@@ -14,13 +14,18 @@ function loginCustomer() { useSession.getState().login({ ...customer, permission
 function loginReadOnlyProvider() { useSession.getState().login({ ...management, permissions: ['notification-config:read'] }, 'management') }
 function setupRecharge(handler: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
   loginCustomer()
-  const fetcher = vi.fn((url: string, init?: RequestInit) => handler(url, init) ?? response({}))
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const fetcher = vi.fn((url: string, init?: RequestInit) => handler(url, init) ?? response(endpoint(url, '/customer/notification-recharge/accounts') ? [] : {}))
   vi.stubGlobal('fetch', fetcher)
   render(<NotificationRechargePage />)
   return fetcher
 }
 const endpoint = (url: string, suffix: string) => new URL(url, 'http://local').pathname.endsWith(suffix)
 
+async function selectRecharge(user: UserEvent) {
+  await user.selectOptions(await screen.findByLabelText('充值到'), 'ORGANIZATION:tenant-a')
+  await user.type(screen.getByLabelText('短信条数'), '100')
+}
 afterEach(() => { vi.useRealTimers() })
 beforeEach(() => { useSession.getState().clear(); localStorage.clear(); sessionStorage.clear(); vi.useRealTimers() })
 
@@ -35,6 +40,7 @@ describe('frontend notification regressions', () => {
     const user = userEvent.setup()
     await screen.findByText('新建充值订单')
     const ownerSelect = screen.getAllByRole('combobox')[0]
+    expect(ownerSelect).toHaveValue('')
     await user.selectOptions(ownerSelect, 'ORGANIZATION:tenant-a')
     refreshed = true
     await user.click(screen.getByRole('button', { name: '刷新' }))
@@ -56,6 +62,7 @@ describe('frontend notification regressions', () => {
       return undefined
     })
     const user = userEvent.setup()
+    await selectRecharge(user)
     await user.click(await screen.findByRole('button', { name: '生成充值订单' }))
     await screen.findByRole('alert')
     await user.click(screen.getByRole('button', { name: '生成充值订单' }))
@@ -76,6 +83,7 @@ describe('frontend notification regressions', () => {
     })
     const user = userEvent.setup()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await selectRecharge(user)
     await user.click(await screen.findByRole('button', { name: '生成充值订单' }))
     await screen.findByText('待支付订单')
     await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
@@ -96,6 +104,7 @@ describe('frontend notification regressions', () => {
     })
     const user = userEvent.setup()
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await selectRecharge(user)
     await user.click(await screen.findByRole('button', { name: '生成充值订单' }))
     await screen.findByText('待支付订单')
     await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
@@ -109,8 +118,8 @@ describe('frontend notification regressions', () => {
     loginReadOnlyProvider()
     const fetcher = vi.fn((url: string, _init?: RequestInit) => {
       const path = new URL(url, 'http://local').pathname
-      if (path.endsWith('/management/notification-provider')) return response({ sms_enabled: false, voice_enabled: false, sms_sign_name: null, sms_template_code: null, tts_code: null, tts_called_show_number: null, sms_endpoint: 'https://sms.invalid/', voice_endpoint: 'https://voice.invalid/', access_key_id_masked: null, secret_configured: false, test_mode_enabled: false, test_phone_masked: null, revision: 0, updated_at: null })
-      if (path.endsWith('/management/notification-provider/status')) return response({ real_enabled: false, sms_ready: false, voice_ready: false, secret_storage_ready: false, sms_enabled: false, voice_enabled: false, test_mode_enabled: false, test_phone_masked: null, revision: 0 })
+      if (path.endsWith('/management/notification-provider')) return response({ sms_enabled: false, voice_enabled: false, sms_sign_name: null, sms_template_code: null, tts_code: null, tts_called_show_number: null, sms_endpoint: 'https://sms.invalid/', voice_endpoint: 'https://voice.invalid/', access_key_id_masked: null, secret_configured: false, legacy_override_active: false, revision: 0, updated_at: null })
+      if (path.endsWith('/management/notification-provider/status')) return response({ real_enabled: false, sms_ready: false, voice_ready: false, secret_storage_ready: false, sms_enabled: false, voice_enabled: false, legacy_override_active: false, revision: 0 })
       return response({})
     })
     vi.stubGlobal('fetch', fetcher)

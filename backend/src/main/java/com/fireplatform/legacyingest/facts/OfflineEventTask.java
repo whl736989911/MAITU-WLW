@@ -28,7 +28,7 @@ public class OfflineEventTask {
     @Transactional(isolation=Isolation.REPEATABLE_READ)
     public int scan() {
         OffsetDateTime asOf=time.now().withOffsetSameInstant(ZoneOffset.UTC);
-        String select="SELECT d.tenant_id,d.id,d.last_message_at,"+policy.value()+" AS threshold_minutes FROM devices d"+policy.connectivityJoins()+
+        String select="SELECT d.tenant_id,d.id,d.last_message_at,"+policy.value()+" AS threshold_minutes FROM devices d"+policy.joins()+
             " LEFT JOIN (SELECT tenant_id,device_id,MAX(observed_at) AS last_offline_at FROM legacy_ingest_events WHERE kind='OFFLINE' GROUP BY tenant_id,device_id) pol_round ON pol_round.tenant_id=d.tenant_id AND pol_round.device_id=d.id"+
             " WHERE d.is_simulated=FALSE AND d.archived_at IS NULL AND "+policy.offline()+
             " AND (pol_round.last_offline_at IS NULL OR d.last_message_at>pol_round.last_offline_at)";

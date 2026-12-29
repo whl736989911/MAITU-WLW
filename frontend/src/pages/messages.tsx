@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Eye, FileText, Play } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, request } from '@/lib/api'
+import type { ProcessingTask, ProcessingAttempt } from '@/lib/types'
+import { taskStatusNames } from '@/components/processing-common'
 import { useSession } from '@/lib/store'
 import { useResource } from '@/lib/use-resource'
 import { dateTime, reported, displayDecimal } from '@/lib/format'
@@ -21,10 +23,10 @@ export function MessagesPage({ health }: { health?: Health }) { return <Ingestio
 function MessagesContent({ health }: { health?: Health }) {
   const canSources = useSession(s => s.permissions.includes('sources:read'))
   const scopeTenantIds = useSession(s => s.scopeTenantIds), scopePlaceIds = useSession(s => s.scopePlaceIds), scopeInitialized = useSession(s => s.scopeInitialized)
-  const [page, setPage] = useState(1), [keyword, setKeyword] = useState(''), [sourceId, setSourceId] = useState(''), [selectedId, setSelectedId] = useState('')
+  const [page, setPage] = useState(1), [keyword, setKeyword] = useState(''), [sourceId, setSourceId] = useState('')
+  const [selected, setSelected] = useState<Pick<RawMessage, 'id' | 'tenant_id'>>()
   const scopeKey = `${scopeInitialized}:${scopeTenantIds.join(',')}:${scopePlaceIds.join(',')}`
   const messages = useResource(`messages:${page}:${keyword}:${sourceId}:${scopeKey}`, signal => api.messages(page, keyword, sourceId, signal, scopeTenantIds, scopePlaceIds), scopeInitialized)
-  const selectedTenantId = messages.data?.items.find(message => message.id === selectedId)?.tenant_id ?? ''
   return <>
     <PageHeading eyebrow="MESSAGES · 消息追踪" title="接收与真实处理状态" description="查看已接收来源消息、解析状态与实际应用结果。"><PageHelp title="消息与预览说明"><div className="form-stack"><p>列表时间为平台接收时间；来源时间原文不等同于确认的事件发生时间。</p><p>原文访问需独立权限。人工预览不会应用数据；真实重解析或应用始终使用捕获时固定版本，保留服务端冲突与错误状态。</p><p>未绑定的历史消息不会因当前设备目录变化而回填绑定。</p></div></PageHelp><RefreshButton onClick={messages.refresh}/></PageHeading>
     <IngestionBoundary health={health}/>
@@ -36,14 +38,14 @@ function MessagesContent({ health }: { health?: Health }) {
             <TableCell><strong>{message.source_message_id}</strong><div className="table-sub">{message.source_name}</div><div className="table-sub mono">来源设备：{message.vendor_device_id}</div><div className="table-sub mono">单位：{message.tenant_id}</div><div className="table-sub">{captureOriginLabel(message.capture_origin)}</div></TableCell>
             <TableCell>{message.binding_state === 'BOUND' ? reported(message.device_name) : '未绑定 · 待绑定（历史消息不回填）'}<div className="table-sub mono">{message.product_version_id ?? '无捕获版本'}</div></TableCell>
             <TableCell>{dateTime(message.received_at)}<div className="table-sub mono">来源时间原文：{reported(message.occurred_at_raw)}</div></TableCell>
-            <TableCell>{message.payload_bytes} bytes<div className="table-sub">重复 {message.duplicate_count}</div></TableCell>
+            <TableCell>{message.payload_bytes} bytes{!message.payload_retained && ' · 原文已清理'}<div className="table-sub">重复 {message.duplicate_count}</div></TableCell>
             <TableCell><div className="identity-status"><Badge variant="outline">{message.parse_status === 'PREVIEWED' ? '已有人工预览' : '尚未预览'}</Badge><Badge variant="outline">{applicationStateLabel(message.application_state, message.binding_state)}</Badge></div>{message.apply_error && <div className="table-sub" role="alert">处理错误：{message.apply_error}</div>}</TableCell>
-            <TableCell><Button variant="ghost" size="sm" onClick={() => setSelectedId(message.id)}><FileText/>查看追踪</Button></TableCell>
+            <TableCell><Button variant="ghost" size="sm" onClick={() => setSelected({ id: message.id, tenant_id: message.tenant_id })}><FileText/>查看追踪</Button></TableCell>
           </TableRow>)}</TableBody>
         </Table><Pager page={messages.data.page} size={messages.data.size} total={messages.data.total} onChange={setPage}/>
       </> : <Empty title="暂无捕获消息">列表仅反映服务端已接收的来源消息；不存在的或未授权来源数据不会显示。</Empty>}
     </CardContent></Card>
-    <Sheet open={!!selectedId} onOpenChange={open => { if (!open) setSelectedId('') }}><SheetContent className="review-sheet sm:max-w-xl">{selectedId && <MessageInspector key={selectedId} id={selectedId} tenantId={selectedTenantId} changed={messages.refresh}/>}</SheetContent></Sheet>
+    <Sheet open={!!selected} onOpenChange={open => { if (!open) setSelected(undefined) }}><SheetContent className="review-sheet sm:max-w-xl">{selected && <MessageInspector key={selected.id} id={selected.id} tenantId={selected.tenant_id} scopeKey={scopeKey} changed={messages.refresh}/>}</SheetContent></Sheet>
   </>
 }
 function captureOriginLabel(origin: CaptureOrigin): string {
@@ -54,6 +56,25 @@ function applicationStateLabel(state: MessageApplicationState, binding: RawMessa
   if (state === 'APPLIED') return '已应用'
   if (state === 'STALE') return 'STALE · 服务端标记'
   return 'REJECTED · 服务端拒绝'
+}
+type TaskHistory = Pick<ProcessingTask, 'id' | 'kind' | 'status' | 'created_at' | 'finished_at' | 'last_error_code'> & {
+  attempts: Pick<ProcessingAttempt, 'attempt_no' | 'started_at' | 'finished_at' | 'outcome' | 'error_code'>[]
+}
+function RelatedTasks({ message }: { message: RawMessage }) {
+  const [open, setOpen] = useState(false)
+  const { id, tenant_id: tenantId } = message
+  const tasks = useResource(`related-tasks:${tenantId}:${id}`, signal =>
+    request<TaskHistory[]>(`/management/messages/${encodeURIComponent(id)}/tasks`, { tenantScoped: true, tenantId, signal }), open)
+  return <details className="secondary-controls" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>关联任务与历次尝试</summary>
+    <p>执行历史不代表报文已应用，也不代表设备当前状态。</p>
+    {open && (tasks.loading ? <Loading/> : tasks.error != null ? <ErrorNotice error={tasks.error} retry={tasks.refresh}/> :
+      tasks.data?.length ? tasks.data.map(task => <article key={task.id}>
+        <h4>{task.kind === 'SIMULATED_MESSAGE_APPLY' ? '历史模拟处理' : task.kind} · {taskStatusNames[task.status]}</h4>
+        <p>创建 {dateTime(task.created_at)} · 结束 {task.finished_at ? dateTime(task.finished_at) : '未记录'} · {task.last_error_code ?? '无错误码'}</p>
+        {task.attempts.map(a => <p key={a.attempt_no}>第 {a.attempt_no} 次 · {dateTime(a.started_at)} 至 {a.finished_at ? dateTime(a.finished_at) : '未记录'} · {a.outcome} {a.error_code}</p>)}
+      </article>) : <Empty title="暂无可见关联任务"/>)}
+  </details>
 }
 function MessageApplicationStatus({ message }: { message: RawMessage }) {
   return <section className="preview-result" aria-label="真实消息应用状态">
@@ -75,14 +96,46 @@ function SourceFilter({ value, onChange }: { value: string; onChange: (id: strin
   const sources = useResource(`message-source-filter:${page}:${scopeTenantIds.join(',')}:${scopePlaceIds.join(',')}`, signal => api.sources(page, '', signal, scopeTenantIds, scopePlaceIds), scopeInitialized)
   return <div className="source-filter">{sources.loading ? <span>读取授权范围来源…</span> : sources.error != null ? <ErrorNotice error={sources.error} retry={sources.refresh}/> : <><select className="native-select" aria-label="按授权范围来源筛选" value={value} onChange={e => { const id = e.target.value; if (!id || sources.data?.items.some(source => source.id === id)) onChange(id) }}><option value="">全部所选范围来源</option>{sources.data?.items.map(source => <option key={source.id} value={source.id}>{source.name} · {source.id}</option>)}</select>{sources.data && <Pager page={sources.data.page} size={sources.data.size} total={sources.data.total} onChange={next => { setPage(next); onChange('') }}/>}</>}</div>
 }
-function MessageInspector({ id, tenantId, changed }: { id: string; tenantId: string; changed: () => void }) {
+function MessageInspector({ id, tenantId, scopeKey, changed }: { id: string; tenantId: string; scopeKey: string; changed: () => void }) {
   const permissions = useSession(s => s.permissions), canRaw = permissions.includes('messages:raw'), canPreview = permissions.includes('messages:preview')
   const detail = useResource(`message-detail:${id}:${tenantId}`, signal => api.messageDetail(id, signal, tenantId))
   const [showRaw, setShowRaw] = useState(false), [previewId, setPreviewId] = useState(''), [editing, setEditing] = useState(false), [notice, setNotice] = useState('')
+  useEffect(() => {
+    setShowRaw(false)
+    setPreviewId('')
+  }, [scopeKey])
   const message = detail.data?.message
   if (editing && message) return <PreviewForm message={message} cancel={() => setEditing(false)} refresh={() => { setEditing(false); detail.refresh(); changed() }} saved={id => { setEditing(false); setPreviewId(id); setNotice('预览尝试已保存 · NOT_APPLIED。没有推进设备、事件、报警、通知或在线时间。'); detail.refresh(); changed() }}/>
   const fields: [string, string | number | null | undefined][] = message ? [['消息ID', message.id], ['来源快照', `${message.source_name} · ${message.source_id}`], ['稳定消息身份', message.source_message_id], ['来源设备标识', message.vendor_device_id], ['捕获来源', captureOriginLabel(message.capture_origin)], ['设备快照', message.device_id], ['设备名称快照', message.device_name], ['绑定快照', message.binding_id], ['捕获时产品版本', message.product_version_id], ['平台接收时间', dateTime(message.received_at)], ['解析后来源时间', message.occurred_at ? dateTime(message.occurred_at) : null], ['原始来源时间文本', message.occurred_at_raw], ['reported_at字段', message.reported_at], ['原文字节数', message.payload_bytes], ['原文SHA256', message.payload_sha256], ['当前revision', message.revision]] : []
-  return <><SheetHeader className="review-header"><SheetTitle>消息追踪详情</SheetTitle><SheetDescription>展示服务端真实应用状态。人工预览只产生解析历史，不等于应用；原文与原始事件受独立权限控制。</SheetDescription></SheetHeader><div className="review-body">{notice && <div role="status" className="notice">{notice}</div>}{detail.loading ? <Loading/> : detail.error != null ? <ErrorNotice error={detail.error} retry={detail.refresh}/> : message && <><dl className="detail-list">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{reported(value)}</dd></div>)}</dl><MessageApplicationStatus message={message}/><MessageApplyPanel message={message} refresh={() => { detail.refresh(); changed() }}/><ReparsePanel message={message}/>{message.binding_state === 'UNBOUND' && <div className="notice">消息捕获时未绑定设备，后续绑定不会回填此消息；当前不具备应用条件。</div>}<div className="version-actions">{canRaw && <Button variant="outline" onClick={() => setShowRaw(value => !value)}><Eye/>{showRaw ? '关闭原文并销毁' : '查看独立原文'}</Button>}{canPreview && <Button disabled={message.binding_state !== 'BOUND' || !message.product_version_id} onClick={() => setEditing(true)}><Play/>创建无副作用预览</Button>}<RefreshButton onClick={detail.refresh}/></div>{!canRaw && <div className="notice">当前没有独立原文权限：不请求原文端点，不保留或展示raw_event；仍可查看安全诊断与时间质量。</div>}{showRaw && canRaw && <AuthorizedRaw key={`${id}:raw`} id={id} tenantId={tenantId}/>}<h3 className="mt-5 mb-3">不可变历史预览尝试</h3>{detail.data?.previews.length ? <ol className="binding-history">{detail.data.previews.map(preview => <li key={preview.id}><strong>{preview.event_type} · {preview.business_status}</strong><span>{dateTime(preview.created_at)} · {preview.id}</span><Button type="button" variant="outline" size="sm" onClick={() => setPreviewId(preview.id)}>查看此历史尝试</Button></li>)}</ol> : <Empty title="尚无预览尝试"/>}{previewId && <PreviewReader key={`${previewId}:${canRaw}`} messageId={id} previewId={previewId} tenantId={tenantId}/>}</>}</div></>
+  return <>
+    <SheetHeader className="review-header"><SheetTitle>消息追踪详情</SheetTitle><SheetDescription>展示服务端真实应用状态。人工预览只产生解析历史，不等于应用；原文与原始事件受独立权限控制。</SheetDescription></SheetHeader>
+    <div className="review-body">
+      {notice && <div role="status" className="notice">{notice}</div>}
+      {detail.loading ? <Loading/> : detail.error != null ? <ErrorNotice error={detail.error} retry={detail.refresh}/> : message && <>
+        <dl className="detail-list">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{reported(value)}</dd></div>)}</dl>
+        <MessageApplicationStatus message={message}/>
+        {permissions.includes('tasks:read') && <RelatedTasks message={message}/>}
+        {!message.payload_retained ? <>
+          <p className="notice">原文与预览已清理，保留消息身份和应用结果。无法重新解析。</p>
+          <RefreshButton onClick={detail.refresh}/>
+        </> : <>
+          <MessageApplyPanel message={message} refresh={() => { detail.refresh(); changed() }}/>
+          <ReparsePanel message={message}/>
+          {message.binding_state === 'UNBOUND' && <div className="notice">消息捕获时未绑定设备，后续绑定不会回填此消息；当前不具备应用条件。</div>}
+          <div className="version-actions">
+            {canRaw && <Button variant="outline" onClick={() => setShowRaw(value => !value)}><Eye/>{showRaw ? '关闭原文并销毁' : '查看独立原文'}</Button>}
+            {canPreview && <Button disabled={message.binding_state !== 'BOUND' || !message.product_version_id} onClick={() => setEditing(true)}><Play/>创建无副作用预览</Button>}
+            <RefreshButton onClick={detail.refresh}/>
+          </div>
+          {!canRaw && <div className="notice">当前没有独立原文权限：不请求原文端点，不保留或展示raw_event；仍可查看安全诊断与时间质量。</div>}
+          {showRaw && canRaw && <AuthorizedRaw key={`${id}:raw`} id={id} tenantId={tenantId}/>}
+          <h3 className="mt-5 mb-3">不可变历史预览尝试</h3>
+          {detail.data?.previews.length ? <ol className="binding-history">{detail.data.previews.map(preview => <li key={preview.id}><strong>{preview.event_type} · {preview.business_status}</strong><span>{dateTime(preview.created_at)} · {preview.id}</span><Button type="button" variant="outline" size="sm" onClick={() => setPreviewId(preview.id)}>查看此历史尝试</Button></li>)}</ol> : <Empty title="尚无预览尝试"/>}
+          {previewId && <PreviewReader key={`${previewId}:${canRaw}`} messageId={id} previewId={previewId} tenantId={tenantId}/>}
+        </>}
+      </>}
+    </div>
+  </>
 }
 function AuthorizedRaw({ id, tenantId }: { id: string; tenantId: string }) {
   const authorized = useSession(s => s.audience === 'management' && s.permissions.includes('messages:read') && s.permissions.includes('messages:raw'))

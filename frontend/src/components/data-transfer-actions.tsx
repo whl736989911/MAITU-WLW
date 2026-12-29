@@ -19,6 +19,8 @@ export interface DataTransferActionsProps {
   tenantId?: string
   filters?: Record<string, string | number | boolean | null>
   selectedIds?: string[]
+  exportFormat?: DataTransferFormat
+  exportFormats?: DataTransferFormat[]
   onCompleted?: (result: DataTransferJob | DataTransferExport) => void
 }
 
@@ -49,14 +51,15 @@ function ActionControl(props: DataTransferActionsProps) {
       if (key === 'import' || key === 'export') { setSelection([...(props.selectedIds ?? [])]); setMode(key) }
     } }}><Button variant="outline" disabled={metadata.loading || items.length === 0}>{metadata.loading ? '数据操作…' : props.label ?? '导入 / 导出'}<ChevronDown size={14}/></Button></Dropdown>
     {metadata.error != null && <ErrorNotice error={metadata.error} retry={metadata.refresh}/>}
-    {mode && capability && <TransferPanel key={mode} {...props} mode={mode} capability={capability} protectedStorageReady={metadata.data?.protected_storage_ready ?? false} selectedIds={selection} canImport={canImport} canTemplate={canTemplate} onClose={() => setMode(null)} onJobCreated={job => { setMode(null); if (session.permissions.includes('imports:read')) setJobId(job.id); props.onCompleted?.(job) }}/>}
+    {mode && capability && <TransferPanel key={`${mode}:${props.exportFormat ?? ''}:${(props.exportFormats ?? []).join(',')}`} {...props} mode={mode} capability={capability} protectedStorageReady={metadata.data?.protected_storage_ready ?? false} selectedIds={selection} canImport={canImport} canTemplate={canTemplate} onClose={() => setMode(null)} onJobCreated={job => { setMode(null); if (session.permissions.includes('imports:read')) setJobId(job.id); props.onCompleted?.(job) }}/>}
     {jobId && <DataTransferJobViewer jobId={jobId} onClose={() => setJobId(null)} onChanged={result => { if (!result) return; props.onCompleted?.(result) }}/>}
   </>
 }
 
-function TransferPanel({ kind, tenantId, filters, selectedIds = [], onCompleted, mode, capability, protectedStorageReady, canImport, canTemplate, onClose, onJobCreated }: DataTransferActionsProps & { mode: 'import' | 'export'; capability: DataTransferCapability; protectedStorageReady: boolean; canImport: boolean; canTemplate: boolean; onClose: () => void; onJobCreated: (job: DataTransferJob) => void }) {
+function TransferPanel({ kind, tenantId, filters, selectedIds = [], exportFormat, exportFormats, onCompleted, mode, capability, protectedStorageReady, canImport, canTemplate, onClose, onJobCreated }: DataTransferActionsProps & { mode: 'import' | 'export'; capability: DataTransferCapability; protectedStorageReady: boolean; canImport: boolean; canTemplate: boolean; onClose: () => void; onJobCreated: (job: DataTransferJob) => void }) {
   const session = useSession(), action = useMutationAction()
-  const [format, setFormat] = useState<DataTransferFormat>('CSV')
+  const allowedFormats: DataTransferFormat[] = mode === 'export' && exportFormats?.length ? exportFormats : ['CSV', 'XLSX']
+  const [format, setFormat] = useState<DataTransferFormat>(mode === 'export' && exportFormat && allowedFormats.includes(exportFormat) ? exportFormat : mode === 'export' && kind === 'DEVICES' ? 'XLSX' : 'CSV')
   const [target, setTarget] = useState(tenantId ?? '')
   const [selectedOnly, setSelectedOnly] = useState(false)
   const [file, setFile] = useState<DataTransferFile | null>(null), [fileEpoch, setFileEpoch] = useState(0)
@@ -155,7 +158,7 @@ function TransferPanel({ kind, tenantId, filters, selectedIds = [], onCompleted,
         <Alert type={applyNow && mode === 'import' ? 'warning' : 'info'} showIcon title={mode === 'import' ? dataTransferEffects[capability.effect] : '只读导出'} description={mode === 'import' ? '先校验文件，再明确确认。按逐行结果核对写入；成功行不会因其他行失败而回滚。' : '导出当前页面带入范围内的全部匹配数据，不限当前列表页；勾选模式只包含明确选定的记录。'}/>
         <form className="form-stack" onSubmit={submit}>
           <div className="provider-grid">
-            <div className="field"><Label htmlFor="transfer-format">文件格式</Label><Select id="transfer-format" value={format} disabled={locked || !!preview} options={[{ value: 'CSV', label: 'CSV（UTF-8）' }, { value: 'XLSX', label: 'Excel XLSX' }]} onChange={changeFormat}/></div>
+            <div className="field"><Label htmlFor="transfer-format">文件格式</Label><Select id="transfer-format" value={format} disabled={locked || !!preview || allowedFormats.length === 1} options={allowedFormats.map(value => ({ value, label: value === 'CSV' ? 'CSV（UTF-8）' : 'Excel XLSX' }))} onChange={changeFormat}/></div>
             {mode === 'import' && <div className="field"><Label htmlFor="transfer-target-unit">写入目标</Label>{!needUnit ? <Tag>全局主数据 / 配置</Tag> : session.audience === 'customer' || tenantId ? <Typography.Text id="transfer-target-unit">{session.audience === 'customer' ? session.user?.tenant_id : tenantId}</Typography.Text> : session.permissions.includes('tenants:read') ? <Select id="transfer-target-unit" placeholder="明确选择已授权单位" showSearch optionFilterProp="label" value={target || undefined} disabled={locked} loading={units.loading} options={(units.data?.items ?? []).map(unit => ({ value: unit.id, label: `${unit.name} · ${unit.id}` }))} onChange={value => { setTarget(value); setPreview(null); action.touch() }}/> : <Input id="transfer-target-unit" placeholder="输入已授权单位ID" value={target} disabled={locked} onChange={event => { setTarget(event.target.value); setPreview(null); action.touch() }}/>}</div>}
             {mode === 'export' && <div className="field"><Label htmlFor="transfer-selection">导出范围</Label><Select id="transfer-selection" value={selectedOnly ? 'SELECTED' : 'ALL'} disabled={locked} options={[{ value: 'ALL', label: '当前页面范围与筛选' }, { value: 'SELECTED', label: `勾选记录（${selectedIds.length}）`, disabled: selectedIds.length === 0 }]} onChange={value => { setSelectedOnly(value === 'SELECTED'); action.touch(); frozenExport.current = null }}/></div>}
           </div>

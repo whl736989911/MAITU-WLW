@@ -31,6 +31,9 @@ class LegacyDictionaryImportTest {
     @BeforeAll static void requireArchive() { Assumptions.assumeTrue(Files.isDirectory(APPENDIX.resolve("legacy"))&&Files.isDirectory(APPENDIX.resolve("codecs")),"真实归档目录不存在，跳过 legacy 字典导入验收"); }
 
     @BeforeEach void clearImportedRows() {
+        jdbc.update("DELETE FROM device_assignments WHERE tenant_id LIKE 'LEGACY-%'");
+        jdbc.update("DELETE FROM installation_point_revisions WHERE point_id IN (SELECT id FROM installation_points WHERE tenant_id LIKE 'LEGACY-%')");
+        jdbc.update("DELETE FROM installation_points WHERE tenant_id LIKE 'LEGACY-%'");
         jdbc.update("DELETE FROM device_aliases WHERE device_id LIKE 'LEGACY-TSF-%'");
         jdbc.update("DELETE FROM devices WHERE id LIKE 'LEGACY-TSF-%'");
         jdbc.update("DELETE FROM product_version_attributes WHERE product_version_id IN (SELECT id FROM product_versions WHERE legacy_product_id IS NOT NULL)");

@@ -24,9 +24,9 @@ public class AccountManagementService {
         String operation=type.equals("PLATFORM") ? "platform-create" : "customer-create";
         guard.begin(actor,type.equals("PLATFORM") ? "platform-users:write" : "users:write",tenant,type.equals("PLATFORM") ? "management" : null);
         var allowed=catalog.validate(type,permissions,auth.permissions(actor.user().id())); var delegated=type.equals("PLATFORM") ? guard.grants(actor.user().id(),grants) : List.<String>of();
-        if(!Limits.validPassword(initial)) throw ApiError.bad("目标密码不符合策略");
         String hash=commands.hashBusiness(key,List.of(type,tenant==null ? "" : tenant,username,name,allowed,delegated));
         var replay=commands.replay(actor.user().id(),operation,key,hash,initial,IdentityQueries.ManagedUser.class); if(replay!=null) return replay;
+        if(!Limits.validPassword(initial)) throw ApiError.bad(Limits.PASSWORD_REQUIREMENTS);
         if(jdbc.queryForObject("SELECT COUNT(*) FROM app_users WHERE username=?",Long.class,username)!=0) throw ApiError.conflict("USERNAME_CONFLICT","用户名已被使用");
         String id=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO app_users(id,username,display_name,user_type,tenant_id,password_hash,must_change_password,enabled,revision,is_protected) VALUES (?,?,?,?,?,?,TRUE,TRUE,0,FALSE)",id,username,name,type,tenant,encoder.encode(initial));
@@ -47,6 +47,8 @@ public class AccountManagementService {
         String hash=commands.hashBusiness(key,List.of(type,tenant==null ? "" : tenant,id,name,enabled,allowed,delegated,revision));
         var replay=commands.replay(actor.user().id(),operation,key,hash,null,IdentityQueries.ManagedUser.class); if(replay!=null) return replay;
         if(target.revision()!=revision) throw ApiError.conflict("REVISION_CONFLICT","账号已更新，请刷新");
+        if (!allowed.isEmpty() && !jdbc.queryForList("SELECT role_id FROM access_user_roles WHERE user_id=?",String.class,id).isEmpty())
+            throw ApiError.conflict("ROLE_ASSIGNED","已分配角色，不能叠加账号权限");
         jdbc.update("UPDATE app_users SET display_name=?,enabled=?,revision=revision+1 WHERE id=?",name,enabled,id);
         jdbc.update("DELETE FROM user_permissions WHERE user_id=?",id); jdbc.update("DELETE FROM user_tenant_grants WHERE user_id=?",id); assign(id,allowed,delegated);
         // Removing a platform grant also removes its live scope/member rows; re-adding a grant never restores an old scope.
@@ -54,7 +56,8 @@ public class AccountManagementService {
             jdbc.update("DELETE FROM user_device_scope_devices WHERE user_id=? AND tenant_id NOT IN (SELECT tenant_id FROM user_tenant_grants WHERE user_id=?)",id,id);
             jdbc.update("DELETE FROM user_device_scopes WHERE user_id=? AND tenant_id NOT IN (SELECT tenant_id FROM user_tenant_grants WHERE user_id=?)",id,id);
         }
-        revoke(id);
+        if (!enabled || !type.equals("PLATFORM")) revoke(id);
+        else jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id=? AND audience='management'",id);
         var result=queries.target(id,type,tenant,false); audit.record(actor.user().id(),tenant,operation.toUpperCase(java.util.Locale.ROOT),id,"SUCCESS",requestId); commands.save(actor.user().id(),operation,key,hash,null,result); return result;
     }
     @Transactional public IdentityQueries.ManagedUser reset(AuthService.Identity actor,String type,String tenant,String id,String key,ManagementInputs.ResetPassword in,String requestId) {
@@ -62,9 +65,9 @@ public class AccountManagementService {
         String operation=type.equals("PLATFORM") ? "platform-reset" : "customer-reset";
         guard.begin(actor,type.equals("PLATFORM") ? "platform-users:reset-password" : "users:reset-password",tenant,type.equals("PLATFORM") ? "management" : null);
         var target=queries.target(id,type,tenant,true); bounds.protect(actor,target); bounds.check(actor,target);
-        if(!Limits.validPassword(in.newPassword())) throw ApiError.bad("目标密码不符合策略");
         String hash=commands.hashBusiness(key,List.of(type,tenant==null ? "" : tenant,id,in.expectedRevision()));
         var replay=commands.replay(actor.user().id(),operation,key,hash,in.newPassword(),IdentityQueries.ManagedUser.class); if(replay!=null) return replay;
+        if(!Limits.validPassword(in.newPassword())) throw ApiError.bad(Limits.PASSWORD_REQUIREMENTS);
         if(target.revision()!=in.expectedRevision()) throw ApiError.conflict("REVISION_CONFLICT","账号已更新，请刷新");
         jdbc.update("UPDATE app_users SET password_hash=?,must_change_password=TRUE,revision=revision+1 WHERE id=?",encoder.encode(in.newPassword()),id); revoke(id);
         var result=queries.target(id,type,tenant,false); audit.record(actor.user().id(),tenant,operation.toUpperCase(java.util.Locale.ROOT),id,"SUCCESS",requestId); commands.save(actor.user().id(),operation,key,hash,in.newPassword(),result); return result;
@@ -84,7 +87,7 @@ public class AccountManagementService {
         var replay=commands.replay(actor.user().id(),operation,key,hash,null,DeletionResult.class);if(replay!=null)return replay;
         var target=queries.target(id,type,tenant,true);bounds.protect(actor,target);bounds.check(actor,target);
         if(target.revision()!=input.expectedRevision())throw ApiError.conflict("REVISION_CONFLICT","账号已更新，请刷新");
-        references.requireNoReferences("app_users",id,java.util.Set.of("sessions","user_permissions","user_tenant_grants","access_user_roles","user_device_scopes","user_device_scope_devices"),"账号存在审计或业务历史引用，不能删除；请保留并停用");
+        references.requireNoReferences("app_users",id,java.util.Set.of("sessions","user_permissions","user_tenant_grants","access_user_roles","user_device_scopes","user_device_scope_devices","lookup_roles"),"账号存在审计或业务历史引用，不能删除；请保留并停用");
         jdbc.update("DELETE FROM user_device_scope_devices WHERE user_id=?",id);
         jdbc.update("DELETE FROM user_device_scopes WHERE user_id=?",id);
         jdbc.update("DELETE FROM access_user_roles WHERE user_id=?",id);

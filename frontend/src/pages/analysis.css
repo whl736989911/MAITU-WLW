@@ -1,0 +1,36 @@
+.insight {min-width:0;max-width:100%;font-variant-numeric:tabular-nums;container-type:inline-size;color:var(--foreground)}
+.insight :is(header,footer,.insight-topics,.insight-filter,.insight-arrange) {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.insight header {justify-content:space-between;margin-bottom:8px}
+.insight footer {justify-content:flex-end;margin-top:12px}
+.insight :is(h3,h4) {font-size:16px;font-weight:600;margin:0}
+.insight h4 {font-size:14px}
+.insight summary {cursor:pointer;font-weight:500;padding:10px 0}
+.insight-topics {border-bottom:1px solid var(--border);margin-block:10px}
+.insight-topics button {cursor:pointer;padding:10px 8px;border-bottom:3px solid transparent}
+.insight-topics button:is([aria-pressed=true],:hover) {border-color:#0d9488;color:#0f877e}
+.insight-filter {align-items:end!important;padding-block:10px;gap:12px!important}
+.insight-filter label {font-size:13px;display:block;padding-block:4px}
+.insight-filter :is(input:not([type=checkbox]),select) {display:block;margin-top:4px;max-width:185px;background:var(--background);color:inherit;padding:6px 9px;border:1px solid var(--border);border-radius:5px;min-height:36px}
+.insight-section {margin:12px 0;padding:18px;background:var(--card);border:1px solid var(--border);border-radius:9px;scroll-margin-top:72px}
+.insight-stats,.insight-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;margin-top:14px}
+.insight-stats {grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));font-size:13px}
+.insight-stats strong {display:block;font-size:24px;font-weight:600;line-height:1.6}
+.insight-stats small {font-size:12px;font-weight:400;margin-inline:4px}
+.insight-grid article {min-width:0;border-top:1px solid var(--border);padding-top:8px}
+.insight-bars {max-height:250px;overflow:auto}
+.insight-bars button {display:grid;grid-template-columns:minmax(85px,36%) 1fr auto;gap:10px;align-items:center;width:100%;min-height:34px;font-size:13px;text-align:left;cursor:pointer;padding:5px}
+.insight-bars button:hover,.insight th,.insight tbody tr:hover {background:var(--muted)}
+.insight-bars span,.insight td {overflow-wrap:anywhere}
+.insight-bars i {height:10px;background:#0d9488;border-radius:2px}
+.insight-bars b {font-weight:500}
+.insight-arrange>label:first-child {margin-right:auto}
+.insight dialog {margin:auto;width:96vw;height:92vh;padding:24px;color:inherit;background:var(--card);border-radius:10px}
+.insight dialog::backdrop {background:rgb(10 25 38 / 52%)}
+.insight dialog .insight-bars {max-height:calc(92vh - 100px)}
+.insight-scroll {overflow:auto;max-height:540px}
+.insight table {width:100%;text-align:left;font-size:13px}
+.insight :is(th,td) {padding:9px 12px;border-bottom:1px solid var(--border);min-width:100px;max-width:380px}
+.insight th {white-space:nowrap;position:sticky;top:0}
+.insight td {width:max-content}
+.insight-report {border-bottom:1px solid var(--border)}
+@container (max-width:540px){.insight-section {padding:12px}.insight-filter label {max-width:100%}.insight-grid {grid-template-columns:minmax(0,1fr)}}

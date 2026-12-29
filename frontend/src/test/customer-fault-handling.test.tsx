@@ -1,36 +1,61 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { setFaultHandling, type FaultEvent } from '@/lib/duty-api'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { DeviceFaultsPage } from '@/pages/device-faults'
+import { getAnomalyDetail, getAnomalyHandlingHistory } from '@/lib/duty-api'
 import { useSession } from '@/lib/store'
-import { customer } from './fixtures'
-
-const event: FaultEvent = {
-  id: 'fault-customer-1', tenant_id: 'tenant-a', device_id: 'device-a', kind: 'FAULT', method: 'thing.event.fault',
-  fault_code: '1002003', fault_label: '防拆报警', observed_at: '2026-11-12T01:00:00Z', source_message_at: null,
-  source_time_field: null, source_fault_id: null, source_recovered: null, source_recovered_at: null,
-  received_at: '2026-11-12T01:00:01Z', created_at: '2026-11-12T01:00:01Z', device_name: '客户设备',
-  device_address: '客户地址', place_id: 'place-a', handling: null,
-}
-const body = { expected_revision: 0, handled: true, note: '客户本地确认'}
+import { customer, response } from './fixtures'
+import { anomaly, anomalyDetail, currentDevice, legacyHandling, page } from './anomaly-fixtures'
 
 beforeEach(() => { useSession.getState().clear() })
 
-describe('客户本地故障处置边界', () => {
-  it('使用客户入口和会话固定单位，不发送X-Tenant-Id，也不依赖management', async () => {
-    useSession.getState().login({ ...customer, permissions: ['device:read', 'faults:handle'] }, 'customer')
-    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ tenant_id: 'tenant-a', event_id: event.id, handled: true, note: body.note, revision: 1, updated_by: customer.user.id, updated_at: '2026-11-12T01:00:02Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+describe('客户异常只读边界', () => {
+  it('详情与旧处置历史使用客户入口和会话固定单位，不发送X-Tenant-Id或写请求', async () => {
+    useSession.getState().login({ ...customer, permissions: ['device:read'] }, 'customer')
+    const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+      if (url === '/api/customer/duty/anomalies/anomaly-1') return response(anomalyDetail)
+      if (url === '/api/customer/duty/anomalies/anomaly-1/handling-history') return response([legacyHandling])
+      throw new Error(`unexpected fetch: ${url}`)
+    })
     vi.stubGlobal('fetch', fetcher)
-    await expect(setFaultHandling(event, body, 'customer-fault-once')).resolves.toMatchObject({ revision: 1, handled: true })
-    const [path, init] = fetcher.mock.calls[0]
-    expect(path).toBe('/api/customer/duty/faults/fault-customer-1/handling')
-    expect((init.headers as Headers).has('X-Tenant-Id')).toBe(false)
-    expect((init.headers as Headers).get('Idempotency-Key')).toBe('customer-fault-once')
-    expect(JSON.parse(String(init.body))).toEqual(body)
+    await expect(getAnomalyDetail(anomaly.id, anomaly.tenant_id)).resolves.toMatchObject({ anomaly: { id: anomaly.id } })
+    await expect(getAnomalyHandlingHistory(anomaly.id, anomaly.tenant_id)).resolves.toEqual([legacyHandling])
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(String(url)).toMatch(/^\/api\/customer\/duty\/anomalies\//)
+      expect((init?.headers as Headers).has('X-Tenant-Id')).toBe(false)
+      expect(init?.method ?? 'GET').toBe('GET')
+    }
   })
 
-  it('缺少独立faults:handle时不发请求', async () => {
-    useSession.getState().login({ ...customer, permissions: ['device:read'] }, 'customer')
+  it('客户页面展示当前异常与只读旧处置，不提供人工关闭、转工单或外部通知配置', async () => {
+    useSession.getState().login({ ...customer, permissions: ['device:read', 'faults:handle'] }, 'customer')
+    useSession.getState().setScope(['tenant-a'], [], true)
+    const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.startsWith('/api/customer/duty/anomalies/current-devices?')) return response(page([currentDevice]))
+      if (url === '/api/customer/duty/anomalies/anomaly-1' || url.startsWith('/api/customer/duty/anomalies/anomaly-1?')) return response(anomalyDetail)
+      if (url.startsWith('/api/customer/duty/anomalies/anomaly-1/handling-history')) return response([legacyHandling])
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const user = userEvent.setup()
+    render(<DeviceFaultsPage/>)
+    expect(await screen.findByText(/首次 .* · 最近 .* · 上报 2 次/)).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '查看异常' }))
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getAllByText('防拆报警').length).toBeGreaterThan(0)
+    expect(within(sheet).getAllByText('设备上报').length).toBeGreaterThan(0)
+    await user.click(within(sheet).getByRole('button', { name: '查看详情' }))
+    expect(await within(sheet).findByText('原始上报记录')).toBeVisible()
+    expect(await within(sheet).findByText('历史备注')).toBeVisible()
+    expect(within(sheet).getByText(/旧处置记录（只读，不再人工关闭）/)).toBeVisible()
+    expect(within(sheet).queryByRole('button', { name: /记录本地处置|保存|标记已处理|转工单|通知配置/ })).not.toBeInTheDocument()
+    expect(fetcher.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true)
+  })
+
+  it('缺少device:read时不读取客户异常', async () => {
+    useSession.getState().login({ ...customer, permissions: [] }, 'customer')
     const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
-    await expect(setFaultHandling(event, body, 'customer-fault-denied')).rejects.toMatchObject({ status: 403, code: 'FAULT_HANDLE_REQUIRED' })
+    render(<DeviceFaultsPage/>)
     expect(fetcher).not.toHaveBeenCalled()
   })
 })

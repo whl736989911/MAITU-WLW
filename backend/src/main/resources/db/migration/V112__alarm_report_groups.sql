@@ -1,0 +1,21 @@
+-- Existing alarms stay independent: an earlier session did not share a review round.
+ALTER TABLE alarms ADD COLUMN reported_at TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarms ADD COLUMN group_id VARCHAR(64);
+ALTER TABLE alarms ADD COLUMN group_head BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE alarms ADD COLUMN group_first_at TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarms ADD COLUMN group_last_at TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarms ADD COLUMN group_count BIGINT NOT NULL DEFAULT 1 CHECK (group_count > 0);
+ALTER TABLE alarms ADD COLUMN review_round BIGINT NOT NULL DEFAULT 1 CHECK (review_round > 0);
+ALTER TABLE alarms ADD COLUMN reminder_round BIGINT NOT NULL DEFAULT 1 CHECK (reminder_round > 0);
+ALTER TABLE alarms ADD COLUMN reminder_due BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE alarms ADD COLUMN history_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE alarms ADD COLUMN continuing BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE alarms ADD COLUMN group_physical_state VARCHAR(16);
+ALTER TABLE alarm_sessions ADD COLUMN group_mode VARCHAR(16) NOT NULL DEFAULT 'GAP' CHECK (group_mode IN ('GAP','FIXED'));
+ALTER TABLE alarm_sessions ADD COLUMN reviewed_at TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarm_sessions ADD COLUMN review_until TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarm_sessions ADD COLUMN last_reminded_at TIMESTAMP(6) WITH TIME ZONE;
+ALTER TABLE alarm_sessions ADD COLUMN review_seconds INTEGER NOT NULL DEFAULT 1800;
+ALTER TABLE alarm_sessions ADD COLUMN repeat_seconds INTEGER NOT NULL DEFAULT 600;
+CREATE INDEX idx_alarms_group_members ON alarms(tenant_id,group_id,group_head,review_round,occurred_at,id);
+CREATE INDEX idx_alarms_workbench_group ON alarms(tenant_id,group_head,response_state,occurred_at,id);

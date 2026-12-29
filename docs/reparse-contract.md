@@ -17,7 +17,7 @@
 
 ## 运行与恢复
 
-- 创建只排队：`POST /api/management/messages/{id}/reparse`，权限 `messages:reparse`，需二次确认密码；已存在任务返回 409 `REPARSE_ALREADY_EXISTS`。
+- 创建只排队，需确认重解析目标和理由；已存在任务返回 409 `REPARSE_ALREADY_EXISTS`。
 - 消费者为串行 worker（`app.reparse-enabled=true` 且角色含 `all`/`worker`）。
 - 领取采用短事务 + 租约；解析在锁外执行。
 - 租约过期（进程崩溃）：下一次领取把原尝试标为 `EXPIRED`（`LEASE_EXPIRED`），再新建尝试；最多 3 次，耗尽后任务 `FAILED`（`ATTEMPTS_EXHAUSTED`）。
@@ -29,11 +29,7 @@
 
 ## API
 
-| 方法 | 路径 | 权限 | 说明 |
-|---|---|---|---|
-| POST | `/api/management/messages/{id}/reparse` | `messages:reparse` | 创建任务（`{reason, actor_password}`，可带 `Idempotency-Key`） |
-| GET | `/api/management/reparse-jobs?page=&size=&status=` | `messages:reparse` | 分页列表 |
-| GET | `/api/management/reparse-jobs/{id}` | `messages:reparse` | 任务 + 全部尝试 |
+创建、分页和尝试明细见 [ReparseController](../backend/src/main/java/com/fireplatform/processing/ReparseController.java)。
 
 ## 界面
 

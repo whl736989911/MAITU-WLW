@@ -180,8 +180,10 @@ describe('平台本地新增与海康云新增', () => {
       device_type: null, communication_type: null, access_mode: null, producter_id: null, product_model_id: null, vendor_unit_id: null, verification_code_stored: true, vendor_payload_stored: false, vendor_payload_fields: [], location: null, coordinates: {}, auto_add_channel: null, account_fingerprint: null, cloud_result: null, acceptance_note: null, created_by: 'u1', events: [],
     }
     let saved: Record<string, unknown> | null = null
+    const model = { id: 'hk-model', model: 'HK-M1', device_type: 600002, communication_type: 1, access_mode: null, producter_id: null, product_model_id: null, is_default: true, revision: 0 }
     baseFetch((path, init) => {
-      if (path.endsWith('/management/vendor-devices/hikvision-create')) { saved = JSON.parse(String(init?.body)); return response(detail) }
+      if (path.endsWith('/management/hikvision/registration-options')) return response({ vendor_unit_id: 'cloud-unit', default_model: model, models: [model] })
+      if (path.endsWith('/management/hikvision/registrations')) { saved = JSON.parse(String(init?.body)); return response(detail) }
       throw new Error(`Unexpected Hikvision request: ${path}`)
     })
     const onCreated = vi.fn(), onPending = vi.fn()
@@ -190,18 +192,33 @@ describe('平台本地新增与海康云新增', () => {
     await user.selectOptions(screen.getByLabelText('归属单位'), unit.id)
     await user.selectOptions(screen.getByLabelText('新增方式'), 'HIKVISION_FIRECLOUD')
     await commonFields()
-    await user.type(screen.getByLabelText('海康设备型号'), 'HK-M1')
-    await user.type(screen.getByLabelText('海康设备类型代码（官方字段）'), '600002')
-    await user.type(screen.getByLabelText('通信方式代码（官方字段）'), '1')
-    await user.type(screen.getByLabelText('海康云单位 / 组织标识'), 'cloud-unit')
+    await screen.findByLabelText('海康设备型号')
+    expect(screen.getByLabelText('海康设备型号')).toHaveValue(model.id)
+    expect(screen.getByLabelText('海康云目标单位（统一配置）')).toHaveValue('cloud-unit')
     await user.type(screen.getByLabelText('海康校验码（可选）'), 'vendor-secret')
     await user.click(screen.getByRole('button', { name: '核对新增设备' }))
 
     await user.click(screen.getByRole('button', { name: '确认新增' }))
     await waitFor(() => expect(onPending).toHaveBeenCalledWith(expect.objectContaining({ registration: expect.objectContaining({ id: 'registration-unknown', status: 'UNKNOWN' }) })))
     expect(onCreated).not.toHaveBeenCalled()
-    expect(saved).toMatchObject({ mode: 'NEW_VENDOR', driver_key: 'HIKVISION_FIRECLOUD', external_serial: 'SERIAL-90', device_model: 'HK-M1', verification_code: 'vendor-secret', tenant_id: unit.id, place_id: 'east-room'})
+    expect(saved).toMatchObject({ mode: 'NEW_VENDOR', driver_key: 'HIKVISION_FIRECLOUD', external_serial: 'SERIAL-90', device_model: 'HK-M1', device_type: 600002, communication_type: 1, vendor_unit_id: 'cloud-unit', verification_code: 'vendor-secret', tenant_id: unit.id, place_id: 'east-room'})
     expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(expect.stringContaining('/hikvision/sync'), expect.anything())
+  })
+  it('未配置统一云单位或默认型号时阻断管理端海康新增', async () => {
+    const user = userEvent.setup()
+    baseFetch(path => {
+      if (path.endsWith('/management/hikvision/registration-options')) return response({ vendor_unit_id: null, default_model: null, models: [] })
+      throw new Error(`Unexpected Hikvision write: ${path}`)
+    })
+    render(<VendorDeviceCreator onCreated={() => {}} onPending={() => {}} onBatchCreated={() => {}}/>)
+    await screen.findByRole('option', { name: `${unit.name} · ${unit.id}` })
+    await user.selectOptions(screen.getByLabelText('归属单位'), unit.id)
+    await user.selectOptions(screen.getByLabelText('新增方式'), 'HIKVISION_FIRECLOUD')
+    await commonFields()
+    await screen.findAllByText(/未配置统一海康云单位，不能发起云端新增/)
+    await user.click(screen.getByRole('button', { name: '核对新增设备' }))
+    expect((await screen.findAllByText(/未配置统一海康云单位，不能发起云端新增/)).length).toBeGreaterThan(0)
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 })
 it('海康云原生登记的待完成验收不要求发布通用产品版本', async () => {

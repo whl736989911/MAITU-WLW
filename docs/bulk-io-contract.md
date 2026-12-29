@@ -2,7 +2,7 @@
 
 ## 当前通用数据交换
 
-当前页面使用 `/api/management/data-transfer`、`/api/customer/data-transfer`，能力与列定义从 `/kinds`、`/template` 获取。使用 CSV（UTF-8）或 XLSX 文件控件，先预览，再按源文件摘要、用途、当前密码和幂等键明确确认；每行独立执行正式领域命令，成功行不因其他行失败而回滚。任务及逐行结果、错误报告、导出快照和下载摘要分别持久化。
+当前页面使用 `/api/management/data-transfer`、`/api/customer/data-transfer`，能力与列定义从 `/kinds`、`/template` 获取。使用 CSV（UTF-8）或 XLSX 文件控件，先预览，再按源文件摘要、用途和幂等键明确确认；每行独立执行正式领域命令，成功行不因其他行失败而回滚。任务及逐行结果、错误报告、导出快照和下载摘要分别持久化。
 
 - 文件上限 2,000,000 字节、10,000 行；标识符、号码使用文本单元格，不允许公式或宏。导入、导出除数据交换权限外，还要求对应业务类型权限；客户端固定当前登录单位，不因文件内容扩大设备或单位权限。
 - 联系人预览与手工维护复用同一名称、联系人类型及电话号码校验。支持明确格式的中国手机号和带区号分隔的座机；非法号码、类型、非整数或负数更新版本在预览阶段拒绝。客户更新联系人时空号码表示保留原号码；创建必须填写号码，写入仍重验当前对象、版本和权限。
@@ -52,7 +52,7 @@ id,name,event_scope,receivers_json,sms_escalation_interval_minutes,voice_escalat
 
 - `ALARMS.filters` 支持 `device_id`，与当前单位、单位/位置树及设备授权取交集，在 SQL 限量之前应用。设备详情固定 `unit_ids,device_id`，沿用已提交的 `keyword,physical_state,response_state,conclusion,occurred_from,occurred_to`；不传列表页码，不按名称推定关联。
 - `UNREVIEWED` 明确匹配 `conclusion IS NULL`，具体复核结论仍按原值匹配。来源时间使用 `[occurred_from,occurred_to)`；`source_time_known=FALSE` 时发生时间导出为空，不能用平台接收或记录时间填补，有来源时间条件时排除此类记录。
-- 生成继续要求 `exports:write`、`alarm:read`、用途、当前密码和幂等键；下载重新校验 `exports:read` 和授权范围。CSV/XLSX、10,000 行限制、加密快照及摘要核验均复用现有流程，不新建导出接口。
+- 生成继续要求 `exports:write`、`alarm:read`、用途和幂等键；下载重新校验 `exports:read` 和授权范围。CSV/XLSX、10,000 行限制、加密快照及摘要核验均复用现有流程，不新建导出接口。
 - 真实管理页面下载 CSV/XLSX 各 1 条，报警 ID、设备、物理/人工状态、空结论、未知发生时间及 SHA-256 与 API/快照一致；未提交的误报草稿不影响未复核导出。只创建 2 个正常导出快照及既有审计/幂等元数据，没有模拟报警、设备写入、硬件或收费操作。
 - 19 项独立后端相关场景、25 项前端设备详情回归及生产构建最终通过；跨页 101 条、其它设备及授权排除、字面关键字、微秒边界和未知来源时间由隔离回归验证。实际所选设备仅 1 条报警，未冒称真实点击下一页或真实客户浏览器验收。
 - 证据：[定向验证](../artifacts/platform-completion-74cefca497/device-alarm-export-focused-verification.json)、[真实页面](../artifacts/platform-completion-74cefca497/device-alarm-export-production-browser.json)、[实际文件核验](../artifacts/platform-completion-74cefca497/device-alarm-export-file-verification.json)。
@@ -66,7 +66,7 @@ id,name,event_scope,receivers_json,sms_escalation_interval_minutes,voice_escalat
 
 ## 本设备监测历史导出（2026-11-14）
 
-- 双端设备详情“监测数据 → 历史记录”复用通用 `MONITORING` 快照及 CSV/XLSX 下载流程，不新增另一套文件接口。生成仍须 `exports:write`、`device:read`、用途、当前密码和幂等键；下载重新核验 `exports:read` 及原快照的有效范围。
+- 双端设备详情“监测数据 → 历史记录”复用通用 `MONITORING` 快照及 CSV/XLSX 下载流程，不新增另一套文件接口。生成仍须 `exports:write`、`device:read`、用途和幂等键；下载重新核验 `exports:read` 及原快照的有效范围。
 - `MONITORING.filters` 新增 `device_id` 和 `history_only`。设备限制与单位、位置、设备授权取交集，在 SQL 计数及分页之前执行；`history_only` 只接受 `true/false`，为 true 时不合并当前轮询快照。未提供新筛选的原全局导出行为保持不变。
 - 本设备页面固定传入记录所属 `unit_ids`、`device_id`、`history_only=true`，时间使用已提交的 `observed_from/observed_to` 和明确 `+08:00`。未提交的日期草稿不改变导出；导出全部匹配历史，不限列表当前页，超过既有 10,000 行限制时明确拒绝，不静默截断。
 - 一条上报可含多个指标，文件按指标逐行导出；文件行数不是上报条数。未知来源时间、接收时间和单位保持空值，不用当前快照、入库时间或猜测单位补齐。CSV 公式前缀防护和 XLSX 文本单元格沿用既有规则。

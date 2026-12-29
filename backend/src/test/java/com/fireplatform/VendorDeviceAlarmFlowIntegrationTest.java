@@ -28,7 +28,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.*;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(properties={"app.roles=all","app.storage=h2-dev","app.alarm-change-publish-enabled=true","app.alarm-change-poll-ms=60000","fire.notification.real-enabled=true","fire.notification.real-initial-delay-ms=3600000","fire.notification.real-poll-ms=3600000","fire.hikvision.enabled=false","fire.legacy.ingest-token=vendor-flow-test-token","app.notification-contact-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","spring.datasource.url=jdbc:h2:mem:vendor-alarm-flow;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"})
+@SpringBootTest(properties={"app.roles=all","app.storage=h2-dev","app.alarm-change-publish-enabled=true","app.alarm-change-poll-ms=60000","fire.notification.real-enabled=true","app.notification-owned-channels=tenant-a:SMS,tenant-a:VOICE,tenant-a:WECHAT","fire.notification.real-initial-delay-ms=3600000","fire.notification.real-poll-ms=3600000","fire.hikvision.enabled=false","fire.legacy.ingest-token=vendor-flow-test-token","app.notification-contact-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","spring.datasource.url=jdbc:h2:mem:vendor-alarm-flow;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class VendorDeviceAlarmFlowIntegrationTest {
     private static final String SPOOL=Path.of(System.getProperty("java.io.tmpdir"),"vendor-flow-"+UUID.randomUUID()).toString();
@@ -99,9 +99,8 @@ class VendorDeviceAlarmFlowIntegrationTest {
         } else {
             hikvision.accept(HikvisionClient.Stream.FAULT,json.valueToTree(List.of(Map.of("faultID","link-"+external,"resourceID",external,"faultType","300002","faultStartTime",observed.toString(),"faultState","0"))),observed);
             assertThat(deviceStatus(device,"management",f.root).path("online_status").asText()).isEqualTo("UNACTIVATED");
-            String linkFault=jdbc.queryForObject("SELECT id FROM legacy_ingest_events WHERE device_id=? AND kind='FAULT'",String.class,device);
-            f.call(HttpMethod.POST,"/api/management/duty/faults/"+linkFault+"/handling",f.root,"tenant-a",UUID.randomUUID().toString(),
-                Map.of("expected_revision",0,"handled",true,"note","Checked the source link fault")).andExpect(status().isOk());
+            var linkRestored=time.now();
+            hikvision.accept(HikvisionClient.Stream.FAULT,json.valueToTree(List.of(Map.of("faultID","link-"+external,"resourceID",external,"faultType","300002","faultStartTime",observed.toString(),"faultStopTime",linkRestored.toString(),"faultState","1"))),linkRestored);
             hikvision.accept(HikvisionClient.Stream.ALARM,json.valueToTree(List.of(Map.of("alarmID","fire-"+external,"resourceID",external,"alarmType","200001","alarmStartTime",observed.toString(),"alarmState","0"))),observed);
             assertThat(deviceStatus(device,"management",f.root).path("online_status").asText()).isEqualTo("ONLINE");
             hikvision.accept(HikvisionClient.Stream.MONITOR,json.valueToTree(List.of(Map.of("resourceID",external,"monitorTime",observed.toString(),"data",List.of(Map.of("monitorType","400006","monitorValue","24.4","monitorUnit","℃","circuitNo","0"))))),observed);
@@ -133,7 +132,10 @@ class VendorDeviceAlarmFlowIntegrationTest {
         OffsetDateTime reported=jdbc.queryForObject("SELECT last_message_at FROM devices WHERE id=?",OffsetDateTime.class,device);
         jdbc.update("UPDATE devices SET last_message_at=? WHERE id=?",observed.minusYears(1),device);
         JsonNode timedOut=deviceStatus(device,"customer",customer);
-        assertThat(timedOut.path("customer_status").asText()).isEqualTo("OFFLINE");
+        // An alarm or telemetry sample alone does not establish a periodic heartbeat contract.
+        boolean heartbeat=source.equals("LEGACY_REALTIME");
+        assertThat(timedOut.path("online_status").asText()).isEqualTo(heartbeat?"OFFLINE":"UNKNOWN");
+        assertThat(timedOut.path("customer_status").asText()).isEqualTo(heartbeat?"OFFLINE":"FIRE");
         assertThat(timedOut.at("/business_statuses/0/code").asText()).isEqualTo("FIRE");
         jdbc.update("UPDATE devices SET last_message_at=? WHERE id=?",reported,device);
         JsonNode current=f.body(f.call(HttpMethod.GET,"/api/customer/alarms/"+alarm,customer,null,null,null).andExpect(status().isOk()));
@@ -172,12 +174,28 @@ class VendorDeviceAlarmFlowIntegrationTest {
         assertThat(faults.path("customer_status").asText()).isEqualTo("FAULT");
         assertThat(faults.path("business_statuses").size()).isEqualTo(2);
         assertThat(faults.path("business_statuses").toString()).contains(source.equals("LEGACY_REALTIME")?"防拆报警":"防拆");
-        for(int i=0;i<events.size();i++) {
-            String event=events.get(i);
-            f.call(HttpMethod.POST,"/api/management/duty/faults/"+event+"/handling",f.root,"tenant-a",UUID.randomUUID().toString(),
-                Map.of("expected_revision",0,"handled",true,"note","Checked the source fault")).andExpect(status().isOk());
-            assertThat(deviceStatus(device,"customer",customer).path("customer_status").asText()).isEqualTo(i==0?"FAULT":"ONLINE");
+        if (source.equals("HIKVISION_FIRECLOUD")) {
+            var recoveredAt = time.now();
+            hikvision.accept(HikvisionClient.Stream.FAULT,json.valueToTree(List.of(Map.of(
+                "faultID","first-"+external,"resourceID",external,"faultType",firstCode,
+                "faultStartTime",observed.toString(),"faultStopTime",recoveredAt.toString(),"faultState","1"))),time.now());
+            var remaining = deviceStatus(device,"customer",customer);
+            assertThat(remaining.path("customer_status").asText()).isEqualTo("FAULT");
+            assertThat(remaining.path("business_statuses").size()).isEqualTo(1);
+            assertThat(remaining.path("business_statuses").toString()).doesNotContain("防拆");
+            var history = f.body(f.call(HttpMethod.GET,"/api/management/duty/faults/"+events.getFirst(),f.root,"tenant-a",null,null)
+                .andExpect(status().isOk()));
+            assertThat(history.path("source_recovered").asBoolean()).isTrue();
+            assertThat(OffsetDateTime.parse(history.path("source_recovered_at").asText())).isEqualTo(recoveredAt);
+            assertThat(history.path("handling").isNull()).isTrue();
+            events = events.subList(1, events.size());
         }
+        for(String event:events) {
+            f.call(HttpMethod.POST,"/api/management/duty/faults/"+event+"/handling",f.root,"tenant-a",UUID.randomUUID().toString(),
+                Map.of("expected_revision",0,"handled",true,"note","Checked the source fault")).andExpect(status().isMethodNotAllowed());
+            assertThat(deviceStatus(device,"customer",customer).path("customer_status").asText()).isEqualTo("FAULT");
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE event_kind='FAULT'",Long.class)).isZero();
     }
 
     private JsonNode deviceStatus(String device,String audience,String session) throws Exception {

@@ -53,6 +53,30 @@ class LegacyIngestVectorTest {
         assertEquals(13, telemetry.path("snr").asInt());
     }
     @Test void tyyVectorExtractsHexPayloadAndCompactUtcTime()throws Exception{String raw="{\"notifyType\":\"deviceDataChanged\",\"service\":{\"serviceType\":\"ServiceAPI\",\"data\":{\"payload\":\"7e016ae7ac2807fa004001006508\"},\"eventTime\":\"20261101T211632Z\",\"serviceId\":\"ServiceAPI\"},\"deviceId\":\"aep-device\"}";var parsed=new TyyTurboNormalizer(mapper).parse(mapper.readTree(raw),"tyy_turbo",null);assertTrue(parsed.pendingDecoder());assertEquals("2026-11-01T21:16:32Z",parsed.observedAt().toString());assertTrue(parsed.events().getFirst().paramsJson().contains("7e016ae7ac28"));}
+
+    @Test void lorawanBatterySentinelDoesNotSupplyABatteryReading() throws Exception {
+        var body = mapper.readTree("""
+            {"deveui":"0000000000000001","battery":255,"fcnt":250,"rssi":-129,"datetime":"2026-11-01T20:28:12Z"}""");
+        var normalizer = new LorawanTurboNormalizer(mapper);
+        var parsed = normalizer.parse(body, "lorawan_turbo", null);
+        assertNull(parsed.battery());
+        var params = mapper.readTree(parsed.events().getFirst().paramsJson());
+        assertFalse(params.hasNonNull("battery"));
+        assertEquals(-129, params.required("rssi").intValue());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) body).put("battery", 0);
+        assertEquals(0, normalizer.parse(body, "lorawan_turbo", null).battery().intValueExact());
+    }
+
+    @Test void tyyUsesNestedServiceIdentityAndDataTimestampWhenEnvelopeOmitsThem() throws Exception {
+        var body = mapper.readTree("""
+            {"notifyType":"deviceDataChanged","service":{"serviceType":"ServiceAPI",
+             "data":{"payload":"7e0100","eventTime":"20261101T211632Z"},
+             "deviceId":"tyy-terminal","gatewayId":"tyy-gateway"}}""");
+        var parsed = new TyyTurboNormalizer(mapper).parse(body, "tyy_turbo", null);
+        assertEquals("tyy-terminal", parsed.vendorDeviceId());
+        assertEquals("2026-11-01T21:16:32Z", parsed.observedAt().toString());
+        assertTrue(parsed.pendingDecoder());
+    }
     @Test void ttlVectorUsesHeartbeatAndUtcPlusEightTime()throws Exception{var parsed=new FormTtlNormalizer(mapper).parse(vector("ttl_to_tsf"),"formttl","telemetry");assertFalse(parsed.pendingDecoder());assertEquals("HEARTBEAT",parsed.kind());assertEquals(1,parsed.events().size());assertEquals("2026-10-30T06:44:16Z",parsed.observedAt().toString());assertEquals("100",parsed.battery().toPlainString());}
     @Test void formTtlFaultWithoutSourceTimeRemainsFaultWithUnknownObservationTime() throws Exception {
         var parsed = new FormTtlNormalizer(mapper).parse(
@@ -62,6 +86,26 @@ class LegacyIngestVectorTest {
         assertNull(parsed.events().getFirst().observedAt());
         assertNull(parsed.observedAt());
     }
+
+    @Test void cat1GenericAlarmsPathDoesNotTurnAnUntypedReportIntoAnAlarm() throws Exception {
+        var parsed = new FormTtlNormalizer(mapper).parse(
+            mapper.readTree("""
+                {"deviceId":"sample","params":{"temperature_value":26,"battery":100}}"""),
+            "formttl", "alarms");
+        assertEquals("OTHER", parsed.events().getFirst().kind());
+        assertEquals(26, mapper.readTree(parsed.events().getFirst().paramsJson()).required("temperature_value").intValue());
+        assertNull(parsed.observedAt());
+    }
+
+    @Test void cat1LegacyHearBeatTypeTakesPrecedenceOverTheGenericAlarmsPath() throws Exception {
+        var parsed = new FormTtlNormalizer(mapper).parse(
+            mapper.readTree("""
+                {"deviceId":"sample","messageType":"HearBeat","ts":"2026-11-20T17:53:00+08:00","params":{"battery":100}}"""),
+            "formttl", "alarms");
+        assertEquals("HEARTBEAT", parsed.events().getFirst().kind());
+        assertEquals("2026-11-20T09:53:00Z", parsed.observedAt().toInstant().toString());
+    }
+
     private record Fixture(LegacyIngestService service,JdbcTemplate jdbc,LegacyDecodeService decoder,LegacyEventSink sink) { }
     private Fixture fixture(String legacyProductId,boolean decode)throws Exception{
         JdbcTemplate jdbc=mock(JdbcTemplate.class);LegacyDecodeService decoder=mock(LegacyDecodeService.class);LegacyEventSink sink=mock(LegacyEventSink.class);
@@ -79,6 +123,25 @@ class LegacyIngestVectorTest {
         verify(f.decoder()).decode(argThat(binding -> binding.legacyProductId().equals("334")),
             eq(body.required("deveui").asText()), eq("B2B000130000E1"));
         verify(f.jdbc()).update(startsWith("UPDATE legacy_ingest_messages SET state=?"), eq("NORMALIZED"), anyString());
+    }
+    @Test void decodedLorawanEventMergesOuterRadioMetadataWithoutOverwritingDecodedFields() throws Exception {
+        var f = fixture("334", true);
+        var decodedEvent = new LegacyNormalizedEvent.LegacyEvent("HEARTBEAT", "thing.event.heartbeat",
+            "{\"rssi\":-70,\"smoke_value\":7}", null);
+        doReturn(new LegacyNormalizedEvent("tenant", "device", "0000000000000001", "lorawan_turbo",
+            "HEARTBEAT", null, null, false, List.of(decodedEvent)))
+            .when(f.decoder()).decode(any(LegacyDecodeService.DeviceBinding.class), anyString(), anyString());
+        String raw = "{\"deveui\":\"0000000000000001\",\"data\":\"B2B000130000E1\",\"fcnt\":327,\"rssi\":-90,"
+            + "\"lsnr\":-5.5,\"best_gw\":\"0200000000000001\",\"battery\":100,\"datetime\":\"2026-10-30T07:07:22Z\"}";
+        var result = f.service().ingest("HTTP_NOTIFY", "lorawan_turbo", null, raw);
+        assertEquals("NORMALIZED", result.state());
+        ArgumentCaptor<LegacyNormalizedEvent> accepted = ArgumentCaptor.forClass(LegacyNormalizedEvent.class);
+        verify(f.sink()).accept(anyString(), accepted.capture());
+        var params = mapper.readTree(accepted.getValue().events().getFirst().paramsJson());
+        assertEquals(-70, params.path("rssi").asInt());
+        assertEquals(-5.5, params.path("lsnr").asDouble());
+        assertEquals("0200000000000001", params.path("best_gw").asText());
+        assertEquals(7, params.path("smoke_value").asInt());
     }
     @Test void unboundProductLeavesLorawanPending()throws Exception{var f=fixture(null,false);var result=f.service().ingest("HTTP_NOTIFY","lorawan_turbo",null,mapper.writeValueAsString(vector("lorawan_uplink")));assertEquals("PENDING_DECODER",result.state());assertTrue(result.events()>=1);ArgumentCaptor<LegacyNormalizedEvent> normalized=ArgumentCaptor.forClass(LegacyNormalizedEvent.class);verify(f.sink()).accept(anyString(),normalized.capture());assertEquals("OTHER",normalized.getValue().events().getFirst().kind());verify(f.decoder(),never()).decode(any(),anyString(),anyString());}
     @Test void decoderFailureKeepsRawMessageAndPendingState()throws Exception{var f=fixture("missing-product",false);when(f.decoder().decode(any(LegacyDecodeService.DeviceBinding.class),anyString(),anyString())).thenThrow(new IllegalStateException("decoder failed"));String raw=mapper.writeValueAsString(vector("lorawan_uplink"));var result=f.service().ingest("HTTP_NOTIFY","lorawan_turbo",null,raw);assertEquals("PENDING_DECODER",result.state());assertTrue(result.events()>=1);ArgumentCaptor<Object[]> values=ArgumentCaptor.forClass(Object[].class);verify(f.jdbc()).update(startsWith("INSERT INTO legacy_ingest_messages"),values.capture());assertEquals(raw,values.getValue()[7]);}

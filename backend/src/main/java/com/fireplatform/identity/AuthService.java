@@ -28,9 +28,38 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AuthService implements WriteAuthorization {
     public record LoginRequest(@NotBlank @Size(max=100) String username, @NotBlank @Size(max=128) String password,
-        @NotBlank @Pattern(regexp="management|customer") String audience) { }
+        @NotBlank @Pattern(regexp="management|customer|field") String audience) { }
+    // Only the primary terminal can use native grants. A null result denies login.
+    List<String> terminalPermissions(UserView user, String audience) {
+        boolean internal = user.userType().equals("PLATFORM");
+        if (internal && !audience.equals("management")) {
+            var roles = jdbc.queryForList("SELECT role_code FROM lookup_roles WHERE user_id=? AND audience=?",
+                String.class, user.id(), audience);
+            if (roles.isEmpty()) return null;
+            if (audience.equals("field")) {
+                var role = roles.getFirst();
+                var granted = new java.util.ArrayList<String>();
+                if (role.equals("FIELD_READER")) granted.add("device:read");
+                else if (role.equals("FIELD_OPERATOR")) {
+                    granted.add("device:read"); granted.add("device:write");
+                    granted.add("maintenance:read"); granted.add("maintenance:write");
+                } else return null;
+                // Browsing the maintenance/archive libraries is always configured separately, never implied by a role.
+                granted.addAll(jdbc.queryForList("SELECT permission FROM lookup_permissions WHERE user_id=? AND audience='field' "
+                    + "AND permission IN ('installation:maintenance','installation:archive') ORDER BY permission", String.class, user.id()));
+                return List.copyOf(granted);
+            }
+            return List.of("device:read");
+        }
+        if (!internal && !audience.equals("customer")) return null;
+        var keys = permissions(user.id());
+        if (!internal) keys = keys.stream().filter(PermissionCatalog.CUSTOMER_KEYS::contains).toList();
+        if (!keys.isEmpty()) return keys;
+        return jdbc.queryForList("SELECT r.id FROM access_user_roles ur JOIN access_roles r ON r.id=ur.role_id"
+            + " WHERE ur.user_id=? AND r.enabled=TRUE AND r.deleted=FALSE", String.class, user.id()).isEmpty() ? null : keys;
+    }
     public record ChangePasswordRequest(@NotBlank @Size(max=128) String currentPassword,
-        @NotBlank @Size(min=12,max=128) String newPassword) { }
+        @NotBlank @Size(min=Limits.MIN_PASSWORD_LENGTH,max=Limits.MAX_PASSWORD_LENGTH) String newPassword) { }
     public record UserView(String id, String username, String name, String userType, String tenantId, boolean mustChangePassword) { }
     public record Identity(UserView user, List<String> permissions, String audience, String tokenHash) { }
     public record SessionView(UserView user, List<String> permissions) { }
@@ -58,22 +87,27 @@ public class AuthService implements WriteAuthorization {
     }
     @Transactional(noRollbackFor=ApiError.class)
     public LoginResult login(LoginRequest input, String requestId) {
+        return login(input,requestId,null);
+    }
+    @Transactional(noRollbackFor=ApiError.class)
+    public LoginResult login(LoginRequest input, String requestId, String client) {
         List<Credential> rows = jdbc.query("SELECT * FROM app_users WHERE username=? FOR UPDATE",
             (rs,n) -> new Credential(user(rs), rs.getString("password_hash"), rs.getBoolean("enabled")), input.username());
         Credential c = rows.isEmpty() ? null : rows.getFirst();
         boolean matches = encoder.matches(input.password(), c == null ? dummyHash : c.passwordHash());
-        boolean audienceMatches = c != null && (c.user().userType().equals("PLATFORM") ? "management" : "customer").equals(input.audience());
-        if (!matches || c == null || !c.enabled() || !audienceMatches || (c.user().tenantId() != null && !tenantEnabled(c.user().tenantId()))) {
+        var allowed = matches && c != null && c.enabled() ? terminalPermissions(c.user(), input.audience()) : null;
+        if (allowed == null || (c.user().tenantId() != null && !tenantEnabled(c.user().tenantId()))) {
             audit.record(null, null, "LOGIN", null, "DENIED", requestId);
             throw new ApiError(401, "INVALID_CREDENTIALS", "账号、密码或登录入口错误");
         }
         expiry.requireCurrent(c.user().id());
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        jdbc.update("INSERT INTO sessions(token_hash,user_id,audience,expires_at,revoked,created_at) VALUES (?,?,?,?,FALSE,?)",
-            hash(token), c.user().id(), input.audience(), OffsetDateTime.now(clock).plus(Limits.SESSION_TTL), OffsetDateTime.now(clock));
+        var now=OffsetDateTime.now(clock);
+        jdbc.update("INSERT INTO sessions(token_hash,user_id,audience,expires_at,revoked,created_at,client_kind) VALUES (?,?,?,?,FALSE,?,?)",
+            hash(token), c.user().id(), input.audience(), now.plus(Limits.SESSION_TTL), now,client);
         audit.record(c.user().id(), c.user().tenantId(), "LOGIN", null, "SUCCESS", requestId);
-        return new LoginResult(token, c.user(), permissions(c.user().id()));
+        return new LoginResult(token, c.user(), allowed);
     }
     public Identity authenticate(String bearer) {
         if (bearer == null || !bearer.matches("[A-Za-z0-9_-]{43}")) throw unauthorized();
@@ -86,14 +120,14 @@ public class AuthService implements WriteAuthorization {
             (rs,n) -> new Identity(user(rs), List.of(), rs.getString("audience"), tokenHash), tokenHash, OffsetDateTime.now(clock));
         if (rows.isEmpty()) throw unauthorized();
         Identity found = rows.getFirst();
-        String expected = found.user().userType().equals("PLATFORM") ? "management" : "customer";
-        if (!expected.equals(found.audience()) || (found.user().tenantId()!=null && !tenantEnabled(found.user().tenantId()))) throw unauthorized();
+        var allowed = terminalPermissions(found.user(), found.audience());
+        if (allowed == null || (found.user().tenantId()!=null && !tenantEnabled(found.user().tenantId()))) throw unauthorized();
         expiry.requireCurrent(found.user().id());
-        return new Identity(found.user(), permissions(found.user().id()), found.audience(), tokenHash);
+        return new Identity(found.user(), allowed, found.audience(), tokenHash);
     }
     static ApiError unauthorized() { return new ApiError(401, "UNAUTHENTICATED", "请重新登录"); }
     /** Serialize identity-scoped writes before reading persistent idempotency records. */
-    private void lockAndCheck(Identity identity) {
+    void lockAndCheck(Identity identity) {
         var rows = jdbc.queryForList("SELECT id FROM app_users WHERE id=? AND enabled=TRUE FOR UPDATE", String.class, identity.user().id());
         if (rows.isEmpty() || jdbc.queryForList("SELECT token_hash FROM sessions WHERE token_hash=? AND user_id=? AND revoked=FALSE AND expires_at>? FOR UPDATE",
             String.class, identity.tokenHash(), identity.user().id(), OffsetDateTime.now(clock)).size() != 1) throw unauthorized();
@@ -141,7 +175,7 @@ public class AuthService implements WriteAuthorization {
         if (!encoder.matches(input.currentPassword(), c.passwordHash()) || !Limits.validPassword(input.newPassword())
             || input.currentPassword().equals(input.newPassword())) {
             audit.record(identity.user().id(), identity.user().tenantId(), "CHANGE_PASSWORD", identity.user().id(), "DENIED", requestId);
-            throw ApiError.bad("原密码不正确或新密码不符合策略（12至128字符且不同于原密码）");
+            throw ApiError.bad("原密码不正确，或新密码与原密码相同或不符合要求。" + Limits.PASSWORD_REQUIREMENTS);
         }
         jdbc.update("UPDATE app_users SET password_hash=?,must_change_password=FALSE,revision=revision+1 WHERE id=?", encoder.encode(input.newPassword()), identity.user().id());
         jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id=?", identity.user().id());

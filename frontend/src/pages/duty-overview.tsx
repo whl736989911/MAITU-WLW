@@ -17,7 +17,7 @@ export function DutyOverviewPage() {
   const enabled = session.scopeInitialized && !empty && session.permissions.includes('summary:read')
   const summary = useResource(`duty-overview-summary:${scopeKey}`, signal => api.summary(signal, session.scopeTenantIds, session.scopePlaceIds), enabled)
   const management = session.audience === 'management'
-  const ops = useResource(`duty-overview-ops:${scopeKey}`, signal => api.opsOverview(signal, session.scopeTenantIds, session.scopePlaceIds), enabled && management)
+  const ops = useResource('duty-overview-ops', api.opsOverview, enabled && management)
   const analytics = useResource(`duty-overview-analytics:${scopeKey}:${days}`, signal => queryDutyAnalytics(days, signal), enabled)
   const authorityError = isAuthorizationFailure(summary.error) ? summary.error : isAuthorizationFailure(ops.error) ? ops.error : isAuthorizationFailure(analytics.error) ? analytics.error : undefined
   const data = !authorityError && !analytics.loading && analytics.error == null ? analytics.data : undefined
@@ -36,7 +36,7 @@ export function DutyOverviewPage() {
     </div>
     {empty ? <Empty title="当前范围未选择">清空单位 / 位置范围后不读取或显示其他单位的历史结果。</Empty> : !session.scopeInitialized ? <Loading /> : !enabled ? <Empty title="无概览读取权限" /> : authorityError ? <ErrorNotice error={authorityError} retry={refresh} /> : <>
       <section className="dashboard-stat-strip" aria-label="值守状态">
-        <div><span>设备总数</span><strong>{summaryData?.device_total ?? '未知'}</strong></div><div><span>当前在线</span><strong>{summaryData?.online ?? '未知'}</strong></div><div><span>当前离线策略命中</span><strong>{summaryData?.offline ?? '未知'}</strong></div><div><span>未激活 / 未上报</span><strong>{summaryData?.unactivated ?? '未知'}</strong></div><div><span>报警未处理</span><strong>{opsData?.alarms.unhandled ?? summaryData?.unhandled_alarms ?? '未知'}</strong></div>{management && <div><span>待发布变更</span><strong>{opsData?.channel.pending ?? '未知'}</strong></div>}<div><span>观察时间未知的故障（不纳入日趋势）</span><strong>{data?.untimed_fault_events ?? '未知'}</strong></div>
+        <div><span>设备总数</span><strong>{summaryData?.device_total ?? '未知'}</strong></div><div><span>当前在线</span><strong>{summaryData?.online ?? '未知'}</strong></div><div><span>当前离线策略命中</span><strong>{summaryData?.offline ?? '未知'}</strong></div><div><span>未激活 / 未上报</span><strong>{summaryData?.unactivated ?? '未知'}</strong></div><div><span>报警未处理</span><strong>{summaryData?.unhandled_alarms ?? '未知'}</strong></div><div><span>观察时间未知的故障（不纳入日趋势）</span><strong>{data?.untimed_fault_events ?? '未知'}</strong></div>
       </section>
       {summary.loading ? <Loading /> : summary.error != null ? <ErrorNotice error={summary.error} retry={summary.refresh} /> : !summaryData ? <Empty title="设备状态摘要尚未确认" /> : null}
       {analytics.loading ? <Loading /> : analytics.error != null ? <ErrorNotice error={analytics.error} retry={analytics.refresh} /> : !data ? <Empty title="历史趋势尚未确认" /> : null}
@@ -61,9 +61,9 @@ export function DutyOverviewPage() {
         {statusPoints.length ? <DashboardBars label="当前设备连接状态" points={statusPoints} unit=" 台" /> : <p className="muted-note">至少一类设备状态未知，不能绘制状态总量图。</p>}
         <p className="muted-note">设备当前状态摘要由受范围过滤的服务端汇总；不以显示中的设备列表页计算总数。</p>
       </DashboardPanel>
-      {management && <details className="secondary-controls"><summary>值守处理与接入明细{ops.error != null ? ' · 读取失败' : ops.loading ? ' · 读取中' : ''}</summary><div className="secondary-controls-body"><DashboardPanel title="值守处理与接入状态">
+      {management && <details className="secondary-controls"><summary>全部授权范围 · 值守与接入（不随位置筛选）{ops.error != null ? ' · 读取失败' : ops.loading ? ' · 读取中' : ''}</summary><div className="secondary-controls-body"><DashboardPanel title="值守处理与接入状态">
         {ops.loading ? <Loading /> : ops.error != null ? <ErrorNotice error={ops.error} retry={ops.refresh} /> : !opsData ? <Empty title="值守接入摘要尚未确认" /> : <>
-        <dl className="duty-overview-details"><div><dt>待处理报警</dt><dd>{opsData.alarms.unhandled}</dd></div><div><dt>其中物理 FIRE</dt><dd>{opsData.alarms.fire}</dd></div><div><dt>最早未处理发生时间</dt><dd>{opsData.alarms.oldest_unhandled_at ?? '无已知记录'}</dd></div><div><dt>已启用来源</dt><dd>{opsData.sources.enabled}</dd></div><div><dt>最近收到来源事件</dt><dd>{opsData.sources.last_received_at ?? '未知'}</dd></div></dl>
+        <dl className="duty-overview-details"><div><dt>待处理报警</dt><dd>{opsData.alarms.unhandled}</dd></div><div><dt>其中物理 FIRE</dt><dd>{opsData.alarms.fire}</dd></div><div><dt>待发布变更</dt><dd>{opsData.channel.pending}</dd></div><div><dt>最早未处理发生时间</dt><dd>{opsData.alarms.oldest_unhandled_at ?? '无已知记录'}</dd></div><div><dt>已启用来源</dt><dd>{opsData.sources.enabled}</dd></div><div><dt>最近收到来源事件</dt><dd>{opsData.sources.last_received_at ?? '未知'}</dd></div></dl>
         <p className="muted-note">事件时间与接收时间是不同事实；接入时间不会替代报警发生时间。{opsData.semantics}</p>
         </>}
       </DashboardPanel></div></details>}

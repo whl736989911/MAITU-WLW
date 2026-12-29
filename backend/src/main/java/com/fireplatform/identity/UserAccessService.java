@@ -55,6 +55,7 @@ public class UserAccessService {
         bounds.protect(actor, target);
         bounds.check(actor, target);
         List<String> roleIds = in.roleIds().stream().distinct().sorted().toList();
+        if (roleIds.size() > 1) throw ApiError.bad("同一端只能选择一个角色");
         String reason = AccessInputs.reason(in.reason());
         String hash = commands.hashBusiness(key, List.of(userType, tenant == null ? "" : tenant, id, roleIds, in.expectedRevision(), reason));
         var replay = commands.replay(actor.user().id(), "account-roles-assign", key, hash, null, AccessModels.UserAccess.class);
@@ -72,6 +73,7 @@ public class UserAccessService {
             jdbc.queryForList("SELECT id FROM access_roles WHERE id IN (" + marks(roleIds.size()) + ") ORDER BY id FOR UPDATE", String.class, roleIds.toArray());
         if (target.revision() != in.expectedRevision()) throw ApiError.conflict("REVISION_CONFLICT", "账号已更新，请刷新");
         jdbc.update("DELETE FROM access_user_roles WHERE user_id=?", id);
+        jdbc.update("DELETE FROM user_permissions WHERE user_id=?", id);
         for (String roleId : roleIds) jdbc.update("INSERT INTO access_user_roles(user_id,role_id,user_type) VALUES (?,?,?)", id, roleId, userType);
         touch(id);
         AccessModels.UserAccess result = queries.access(id);
@@ -142,11 +144,11 @@ public class UserAccessService {
         if (count == null || count != 1L) throw ApiError.missing();
     }
 
-    /** Role/scope changes atomically bump the target revision and revoke every target session. */
+    /** Changing primary authority must not revoke an independently granted lookup session. */
     private void touch(String userId) {
         RoleAdminService.requireNextRevision(jdbc.queryForObject("SELECT revision FROM app_users WHERE id=?", Long.class, userId));
         jdbc.update("UPDATE app_users SET revision=revision+1 WHERE id=?", userId);
-        jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id=?", userId);
+        jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id=? AND audience=(SELECT CASE WHEN user_type='PLATFORM' THEN 'management' ELSE 'customer' END FROM app_users WHERE id=?)", userId, userId);
     }
 
     private static String marks(int count) {

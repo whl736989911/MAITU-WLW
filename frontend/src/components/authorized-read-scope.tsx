@@ -4,8 +4,10 @@ import type { PageName } from '@/lib/types'
 import { Loading } from './common'
 
 // Personal data and explicit-target import/export commands do not depend on a browse selection.
-const scopedPages: Partial<Record<PageName, true>> = {
-  wall: true, devices: true, alarms: true, profiles: true, 'device-groups': true, distribution: true,
+export const scopedPages: Partial<Record<PageName, true>> = {
+  summary: true, units: true, 'maintenance-records': true, 'alarm-sessions': true, 'fire-archives': true,
+  analysis: true, applications: true, accounts: true, 'data-governance': true,
+  wall: true, devices: true, alarms: true, profiles: true, 'device-groups': true,
   places: true, relations: true, 'notification-deliveries': true, 'notification-resources': true,
   'notification-recharge-settings': true, 'notification-contacts': true,
   suppressions: true, users: true,

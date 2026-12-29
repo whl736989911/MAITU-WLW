@@ -11,6 +11,15 @@ class DeviceStatusComposerTest {
     private final DeviceStatusComposer composer = new DeviceStatusComposer(new ObjectMapper(),new RuntimeConfig(
         new MockEnvironment().withProperty("app.storage","postgresql").withProperty("spring.datasource.url","jdbc:postgresql:projection")));
 
+    @Test void unknownConnectivityStaysUnknownUnlessABusinessStatusTakesPriority() {
+        var unknown=composer.compose(Code.UNKNOWN,false,false,null);
+        assertThat(unknown.onlineStatus()).isEqualTo(Code.UNKNOWN);
+        assertThat(unknown.customerStatus()).isEqualTo(Code.UNKNOWN);
+        assertThat(unknown.businessStatuses()).isEmpty();
+        var withFire=composer.compose(Code.UNKNOWN,true,false,null);
+        assertThat(withFire.onlineStatus()).isEqualTo(Code.UNKNOWN);
+        assertThat(withFire.customerStatus()).isEqualTo(Code.FIRE);
+    }
     @Test void offlineHasDisplayPriorityWithoutErasingPendingBusinessStates() {
         var status=composer.compose(Code.OFFLINE,true,true,"[\"{\\\"deviceStateCode\\\":\\\"1002027\\\"}\"]");
         assertThat(status.customerStatus()).isEqualTo(Code.OFFLINE);
@@ -23,6 +32,6 @@ class DeviceStatusComposerTest {
             "[\"{\\\"deviceStateCode\\\":\\\"1002027\\\",\\\"level\\\":2}\",\"{\\\"deviceStateCode\\\":\\\"1002001\\\",\\\"level\\\":1}\",\"{\\\"deviceStateCode\\\":\\\"1002027\\\",\\\"level\\\":2}\"]");
         assertThat(status.customerStatus()).isEqualTo(Code.FAULT);
         assertThat(status.businessStatuses()).extracting(DeviceStatusComposer.BusinessStatus::label)
-            .containsExactly("烟感低电量","烟感故障报警");
+            .containsExactly("低电量","烟感故障报警");
     }
 }

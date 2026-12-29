@@ -11,7 +11,18 @@ import org.springframework.web.bind.annotation.*;
 public class DeviceTransferController {
     private final RequestSecurity security;
     private final DeviceTransferService transfers;
-    public DeviceTransferController(RequestSecurity security, DeviceTransferService transfers) { this.security=security; this.transfers=transfers; }
+    private final DeviceReplacement replacements;
+    public DeviceTransferController(RequestSecurity security, DeviceTransferService transfers, DeviceReplacement replacements) {
+        this.security=security; this.transfers=transfers; this.replacements=replacements;
+    }
+
+    @PostMapping("/{id}/replace")
+    public DeviceQueryService.DeviceRow replace(@PathVariable String id,
+        @RequestHeader(value="Idempotency-Key",required=false) String key,
+        @Valid @RequestBody DeviceReplacement.Input body,HttpServletRequest request) {
+        var actor=security.require(request,"device:write","management");
+        return replacements.replace(actor,security.tenant(request),id,key,body,RequestContext.requestId(request));
+    }
 
     @PostMapping("/{id}/transfer")
     public DeviceTransferService.Result transfer(@PathVariable String id,

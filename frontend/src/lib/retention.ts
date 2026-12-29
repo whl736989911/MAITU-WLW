@@ -8,7 +8,7 @@ export const retentionKindLabels: Record<RetentionKind, string> = {
   AUDIT_LOG: '审计日志',
 }
 export const retentionKindNotes: Record<RetentionKind, string> = {
-  RAW_MESSAGES: '按接收时间；存在处理任务或重解析任务的消息永不删除，先删除其预览。',
+  RAW_MESSAGES: '只清理通用来源中已被更新有效心跳替代的过期心跳原文及预览。保留首报、任务和报警引用、消息身份与业务记录。清理后不能查看原文、预览或重解析。',
   DEVICE_COMMANDS: '只清理终态旧命令；PENDING/DISPATCHED 永不删除，独立硬件命令台账与支付事实不在此类型内。',
   AUDIT_LOG: '按发生时间；不涉及财务流水、通知对账或独立设备服务命令。',
 }
@@ -168,12 +168,6 @@ export const retentionApi = {
       : scopeQuery(`/management/retention/policies?page=${page}&size=${size}`, scopeTenantIds, scopePlaceIds)
     return request<RetentionPolicyPage>(path, { ...retentionRead, tenantId, signal, decode: parsePolicyPage })
   },
-  configure: (body: { kind: RetentionKind; keep_days: number; enabled: boolean; expected_revision: number; reason: string }, key: string, tenantId: string, signal?: AbortSignal) =>
-    request<RetentionPolicy>('/management/retention/policies', { tenantScoped: true, tenantId, method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body), signal, decode: raw => parseRetentionPolicy(JSON.parse(raw)) }),
-  preview: (body: { kind: RetentionKind }, key: string, tenantId: string, signal?: AbortSignal) =>
-    request<RetentionRun>('/management/retention/preview', { tenantScoped: true, tenantId, method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body), signal, decode: raw => parseRetentionRun(JSON.parse(raw)) }),
-  execute: (body: { kind: RetentionKind; preview_id: string; expected_revision: number; reason: string }, key: string, tenantId: string, signal?: AbortSignal) =>
-    request<RetentionRun>('/management/retention/execute', { tenantScoped: true, tenantId, method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body), signal, decode: raw => parseRetentionRun(JSON.parse(raw)) }),
   runs: (page: number, size: number, kind: RetentionKind | '', tenantId: string | undefined, scopeTenantIds: string[], scopePlaceIds: string[], signal?: AbortSignal) => {
     const kindQuery = kind ? `&kind=${encodeURIComponent(kind)}` : ''
     const path = tenantId

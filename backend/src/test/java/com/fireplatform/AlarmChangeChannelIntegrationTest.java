@@ -52,8 +52,8 @@ class AlarmChangeChannelIntegrationTest {
         jdbc.update("INSERT INTO alarm_change_outbox(id,tenant_id,recorded_at,publication_sequence,device_id) VALUES(?,?,CURRENT_TIMESTAMP,1,'device-a')",UUID.randomUUID().toString(),"tenant-a");
         jdbc.update("INSERT INTO alarm_change_heads(tenant_id,stream_id,last_sequence) VALUES ('tenant-a',?,1)",stream);
         var before=facts();observed.calls.clear();
-        assertThat(heads.read("bootstrap-admin","tenant-a").sequence()).isEqualTo(1);
-        assertThat(heads.read("bootstrap-admin","tenant-b").stream()).isNull();
+        assertThat(heads.read("bootstrap-admin","tenant-a",false).sequence()).isEqualTo(1);
+        assertThat(heads.read("bootstrap-admin","tenant-b",false).stream()).isNull();
         assertThat(observed.calls).isNotEmpty().allMatch(call->call.isolation()==java.sql.Connection.TRANSACTION_REPEATABLE_READ);
         assertThat(facts()).isEqualTo(before);
     }

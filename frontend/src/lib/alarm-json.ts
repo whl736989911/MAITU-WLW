@@ -1,17 +1,26 @@
 import type { Alarm, AlarmCoverage, AlarmHistory, AlarmTraceEntry, AlarmTraceState, Audience, Paginated, AlarmWorkbench, AlarmWorkbenchFilters, AlarmWorkbenchMetrics, AlarmMetricDefinitions } from './types'
-const alarmKeys = ['id', 'tenant_id', 'device_id', 'device_name', 'address', 'event_type', 'occurred_at', 'physical_state', 'response_state', 'conclusion', 'revision', 'is_simulated', 'time_quality', 'recorded_at'] as const
+const alarmKeys = ['id', 'tenant_id', 'device_id', 'device_name', 'address', 'event_type', 'occurred_at', 'physical_state', 'response_state', 'conclusion', 'revision', 'is_simulated', 'time_quality', 'recorded_at', 'latest_alarm_at', 'recovered_at', 'group_id', 'group_head', 'group_count', 'group_first_at', 'group_last_at', 'received_at', 'reported_at', 'reminder_due', 'history_only', 'remark', 'reminder_round', 'review_round', 'continuing'] as const
 const entryKeys = ['id', 'alarm_id', 'action', 'revision_before', 'revision_after', 'occurred_at', 'recorded_at', 'actor_kind', 'actor_label', 'is_self', 'remark', 'origin'] as const
 const customerLabels = ['本人', '平台人员', '单位人员', '系统处理', '历史未知'] as const
 function pick<T>(value: Record<string, unknown>, keys: readonly string[]): T { return Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])) as T }
-function alarmMetadata(value: Record<string, unknown>): Alarm { return pick<Alarm>(value, alarmKeys) }
+function alarmMetadata(value: unknown): Alarm {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('报警响应条目未确认')
+  const record = value as Record<string, unknown>
+  return { ...pick<Alarm>(record, alarmKeys), device_eui: typeof record.device_eui === 'string' ? record.device_eui : null }
+}
 function stateMetadata(value: Record<string, unknown>): AlarmTraceState { return pick<AlarmTraceState>(value, ['physical_state', 'response_state', 'conclusion']) }
 export function alarmResponse(text: string): Alarm { return alarmMetadata(JSON.parse(text)) }
 export function alarmsResponse(text: string): Paginated<Alarm> { const parsed = JSON.parse(text); return { items: parsed.items.map(alarmMetadata), total: parsed.total, page: parsed.page, size: parsed.size } }
+export function alarmItemsResponse(text: string): Alarm[] {
+  const parsed = JSON.parse(text) as { items?: unknown }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) throw new Error('报警列表响应未确认')
+  return parsed.items.map(alarmMetadata)
+}
 export function alarmWorkbenchResponse(text: string): AlarmWorkbench {
   const parsed = JSON.parse(text)
   return { items: parsed.items.map(alarmMetadata), total: parsed.total, page: parsed.page, size: parsed.size, as_of: parsed.as_of, timezone: parsed.timezone,
     filters: pick<AlarmWorkbenchFilters>(parsed.filters, ['keyword', 'physical_state', 'response_state', 'conclusion', 'occurred_from', 'occurred_to']),
-    metrics: pick<AlarmWorkbenchMetrics>(parsed.metrics, ['alarm_total', 'unhandled', 'handled', 'unrecovered', 'recovered', 'true_fire']),
+    metrics: pick<AlarmWorkbenchMetrics>(parsed.metrics, ['alarm_total', 'history_only', 'unhandled', 'handled', 'unrecovered', 'recovered', 'true_fire']),
     metric_definitions: pick<AlarmMetricDefinitions>(parsed.metric_definitions, ['scope', 'time_field', 'time_bounds', 'unhandled', 'unrecovered', 'true_fire']) }
 }
 export function alarmHistoryResponse(text: string, audience: Audience): AlarmHistory {

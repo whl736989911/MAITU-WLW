@@ -120,13 +120,13 @@ class LegacyMirrorPipelineIntegrationTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("NORMALIZED"));
         assertThat(jdbc.queryForObject("SELECT physical_state FROM devices WHERE id='d1'", String.class)).isEqualTo("FIRE");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE device_id='d1' AND physical_state='FIRE' AND response_state='UNHANDLED'", Long.class)).isEqualTo(1);
-        // 同一火灾码重复到达：复用未处理告警并累计次数，不新建第二条。
+        // 归并只影响展示和提醒，每次独立上报都可追溯。
         String repeated = alarm.replace("2026-10-30 14:44:16", "2026-10-30 14:44:17");
         mvc.perform(post("/v1/formttl/alarm/telemetry").header("X-Legacy-Token", "vector-token")
                 .contentType(MediaType.APPLICATION_JSON).content(repeated))
             .andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE device_id='d1'", Long.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT occurrence_count FROM alarms WHERE device_id='d1'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE device_id='d1'", Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT group_count FROM alarms WHERE device_id='d1' AND group_head=TRUE", Integer.class)).isEqualTo(2);
         String recovery = alarm.replace("\"thing.event.alarm\"", "\"thing.event.alarmRecovery\"")
             .replace("\"火灾报警\"", "\"恢复\"").replace("2026-10-30 14:44:16","2026-10-30 14:44:18");
         mvc.perform(post("/v1/formttl/alarm/telemetry").header("X-Legacy-Token", "vector-token")
@@ -188,6 +188,30 @@ class LegacyMirrorPipelineIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(FORMTTL))
             .andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT physical_state FROM devices WHERE id='d1'", String.class)).isEqualTo("FIRE");
+    }
+
+    @Test void missingOrFutureSourceTimeNeverAdvancesDeviceActivity() throws Exception {
+        String undated = """
+            {"deviceId":"0000000000000001","parseMsg":[{"method":"thing.event.heartbeat",
+             "params":[{"battery":80}]}]}""";
+        mvc.perform(post("/v1/formttl/heartbeat/telemetry").header("X-Legacy-Token", "vector-token")
+                .contentType(MediaType.APPLICATION_JSON).content(undated))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("NORMALIZED"));
+        assertThat(jdbc.queryForObject("SELECT observed_at FROM legacy_ingest_messages", java.time.OffsetDateTime.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT observed_at FROM legacy_ingest_events WHERE device_id='d1'", java.time.OffsetDateTime.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT last_message_at FROM devices WHERE id='d1'", java.time.OffsetDateTime.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT battery_percent FROM devices WHERE id='d1'", java.math.BigDecimal.class)).isNull();
+
+        String future = """
+            {"deviceId":"0000000000000001","parseMsg":[{"method":"thing.event.heartbeat",
+             "params":[{"battery":77,"time":"2099-01-01T00:00:00Z"}]}]}""";
+        mvc.perform(post("/v1/formttl/heartbeat/telemetry").header("X-Legacy-Token", "vector-token")
+                .contentType(MediaType.APPLICATION_JSON).content(future))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("NORMALIZED"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages WHERE observed_at > ?",
+            Long.class, java.time.OffsetDateTime.now())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT last_message_at FROM devices WHERE id='d1'", java.time.OffsetDateTime.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT battery_percent FROM devices WHERE id='d1'", java.math.BigDecimal.class)).isNull();
     }
 
     private ResultActions sendUplink(String body) throws Exception {

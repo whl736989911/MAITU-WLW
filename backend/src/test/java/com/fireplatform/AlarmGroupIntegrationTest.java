@@ -44,7 +44,7 @@ class AlarmGroupIntegrationTest {
     @Autowired AlarmBaseConfigurationQueries baseConfiguration; @Autowired NotificationChannelPolicyService channelPolicies; @Autowired DatabaseTime time;
     IngestionIntegrationTest f; TransactionTemplate tx; String root;
     @BeforeEach void reset() throws Exception {
-        for(String table:List.of("alarm_notification_claims","alarm_session_events","alarm_session_members","alarm_sessions","alarm_merge_policy_revisions","alarm_merge_policies","notification_provider_attempts","notification_rule_receivers","notification_rules","notification_contacts","notification_channel_policies")) jdbc.update("DELETE FROM "+table);
+        for(String table:List.of("alarm_notification_claims","alarm_session_events","alarm_session_members","alarm_sessions","alarm_merge_policy_changes","alarm_merge_unit_overrides","alarm_merge_policy_revisions","alarm_merge_policies","notification_provider_attempts","notification_rule_receivers","notification_rules","notification_contacts","notification_channel_policies")) jdbc.update("DELETE FROM "+table);
         f=new IngestionIntegrationTest(); f.mvc=mvc; f.json=json; f.jdbc=jdbc; f.bootstrap=bootstrap; f.parser=parser; f.reset(); root=f.root;
         tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
     }
@@ -76,11 +76,10 @@ class AlarmGroupIntegrationTest {
         when(phones.reveal(anyString(),anyString(),anyString())).thenReturn("13800001234");
         when(phones.normalize(anyString())).thenCallRealMethod();
         var resources=mock(NotificationResourceService.class);
-        when(resources.reserve(anyString(),anyString(),anyString())).thenAnswer(inv->new NotificationResourceService.Reservation("test-account",inv.getArgument(2),inv.getArgument(0)));
         var suppressions=mock(SuppressionCommands.class);
         when(suppressions.blocked(anyString(),anyString(),anyBoolean(),anyString())).thenReturn(false);
         var provider=mock(NotificationProviderService.class);
-        return new RealNotificationService(jdbc,phones,client,resources,suppressions,attempts,provider,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,gate,mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),NotificationIntegrationTest.notificationRuntime());
+        return new RealNotificationService(jdbc,phones,client,resources,suppressions,attempts,provider,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,gate,mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),NotificationIntegrationTest.notificationRuntime(),new com.fireplatform.notification.NotificationRecipients(jdbc));
     }
     AliyunNotificationClient successClient() {
         var client=mock(AliyunNotificationClient.class);
@@ -90,7 +89,7 @@ class AlarmGroupIntegrationTest {
         return client;
     }
 
-    @Test void physicalRecoveryAndReviewRemainPerAlarmWhileSessionMembershipStaysIndependent() throws Exception {
+    @Test void physicalRecoveryStaysPerReportWhileReviewCoversTheRound() throws Exception {
         putPolicy("tenant-a",true,60,0,"policy-on");
         OffsetDateTime base=time.now().minusSeconds(30);
         String a=fire("tenant-a","device-a",base),b=fire("tenant-a","device-a",base.plusSeconds(5));
@@ -101,43 +100,69 @@ class AlarmGroupIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT physical_state FROM alarms WHERE id=?",String.class,b)).isEqualTo("FIRE");
         var session=jdbc.queryForMap("SELECT * FROM alarm_sessions");
         assertThat(session.get("open_slot")).isEqualTo("OPEN");
-        var detail=sessionQueries.session("bootstrap-admin","tenant-a",String.valueOf(session.get("id")));
+        var detail=sessionQueries.session("bootstrap-admin","tenant-a",String.valueOf(session.get("id")),false);
         assertThat(detail.session().memberCount()).isEqualTo(2);
         assertThat(detail.session().activeMemberCount()).isEqualTo(1);
         assertThat(detail.session().unhandledMemberCount()).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_session_events WHERE event_kind='MEMBER_RECOVERED'",Long.class)).isEqualTo(1);
-        f.call(HttpMethod.POST,"/api/management/alarms/"+a+"/review",root,"tenant-a","independent-review",Map.of("expected_revision",1,"conclusion","TEST","remark","review after recovery")).andExpect(status().isOk());
+        long headRevision=jdbc.queryForObject("SELECT revision FROM alarms WHERE id=? AND group_head=TRUE",Long.class,b);
+        f.call(HttpMethod.POST,"/api/management/alarms/"+a+"/review",root,"tenant-a","independent-review",Map.of("expected_revision",headRevision,"conclusion","TEST","remark","review after recovery")).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT response_state FROM alarms WHERE id=?",String.class,a)).isEqualTo("HANDLED");
-        assertThat(jdbc.queryForObject("SELECT response_state FROM alarms WHERE id=?",String.class,b)).isEqualTo("UNHANDLED");
+        assertThat(jdbc.queryForObject("SELECT response_state FROM alarms WHERE id=?",String.class,b)).isEqualTo("HANDLED");
         assertThat(recover("tenant-a","device-a",b,base.plusSeconds(7))).isTrue();
-        assertThat(jdbc.queryForMap("SELECT physical_state,response_state FROM alarms WHERE id=?",b)).containsEntry("physical_state","NORMAL").containsEntry("response_state","UNHANDLED");
+        assertThat(jdbc.queryForMap("SELECT physical_state,response_state FROM alarms WHERE id=?",b)).containsEntry("physical_state","NORMAL").containsEntry("response_state","HANDLED");
     }
 
     @Test void capturedPolicyRevisionsControlFutureGroupingOnly() throws Exception {
-        var first=putPolicy("tenant-a",true,60,0,"policy-1");
-        OffsetDateTime base=time.now().minusSeconds(30);
-        String a=fire("tenant-a","device-a",base);
-        var second=putPolicy("tenant-a",true,3600,1,"policy-2");
-        String b=fire("tenant-a","device-a",base.plusSeconds(5)),c=fire("tenant-a","device-a",base.plusSeconds(10));
-        var sessions=jdbc.queryForList("SELECT * FROM alarm_sessions ORDER BY policy_revision");
-        assertThat(sessions).hasSize(2);
-        assertThat(sessions.get(0).get("policy_revision")).isEqualTo(1L);
-        assertThat(sessions.get(0).get("window_seconds")).isEqualTo(60);
-        assertThat(sessions.get(0).get("closed_at")).isNotNull();
-        assertThat(sessions.get(1).get("policy_revision")).isEqualTo(2L);
-        assertThat(sessions.get(1).get("window_seconds")).isEqualTo(3600);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_session_members WHERE session_id=?",Long.class,sessions.get(1).get("id"))).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_session_members WHERE alarm_id=?",Long.class,a)).isEqualTo(1);
-        putPolicy("tenant-a",false,null,2,"policy-off");
-        String d=fire("tenant-a","device-a",base.plusSeconds(15));
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_sessions",Long.class)).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_session_members WHERE alarm_id=?",Long.class,d)).isZero();
-        var history=putPolicy("tenant-a",true,120,3,"policy-3");
-        assertThat(history.get("revision").asLong()).isEqualTo(4);
-        assertThat(policies.history("tenant-a")).hasSize(4);
-        assertThat(policies.history("tenant-a").get(0).windowSeconds()).isEqualTo(120);
-        assertThat(first.get("revision").asLong()).isEqualTo(1);
-        assertThat(second.get("revision").asLong()).isEqualTo(2);
+        putPolicy("tenant-a",true,60,0,"policy-1");
+        OffsetDateTime base=time.now().minusMinutes(5);
+        fire("tenant-a","device-a",base);
+        putPolicy("tenant-a",true,3600,1,"policy-2");
+        fire("tenant-a","device-a",base.plusSeconds(60));
+        fire("tenant-a","device-a",base.plusSeconds(121));
+        assertThat(jdbc.queryForList("SELECT window_seconds FROM alarm_sessions ORDER BY first_source_at",Integer.class)).containsExactly(60,3600);
+        assertThat(jdbc.queryForList("SELECT group_count FROM alarms WHERE group_head ORDER BY occurred_at",Long.class)).containsExactly(2L,1L);
+        assertThat(policies.history("tenant-a")).hasSize(2);
+    }
+
+    @Test void fixedWindowsUseTrustedTimeOtherwiseReceiptAndReplayNeverOpensALiveGroup() throws Exception {
+        jdbc.update("INSERT INTO alarm_merge_unit_overrides(tenant_id,mode,revision,updated_by,updated_at) VALUES ('tenant-a','FIXED',1,'bootstrap-admin',CURRENT_TIMESTAMP)");
+        var edge=OffsetDateTime.parse("2026-02-01T10:10:00+08:00");
+        var received=edge.plusSeconds(3);
+        tx.executeWithoutResult(status->{
+            lifecycle.fire("tenant-a","device-a","Fixture","",edge.minusSeconds(2),received);
+            lifecycle.fire("tenant-a","device-a","Fixture","",null,received);
+            lifecycle.fire("tenant-a","device-a","Fixture","",edge.plusDays(1),received.plusSeconds(5));
+            lifecycle.fire("tenant-a","device-a","Fixture","",edge.minusDays(1),received.plusSeconds(6),true);
+        });
+        assertThat(jdbc.queryForList("SELECT group_count FROM alarms WHERE group_head AND NOT history_only ORDER BY occurred_at",Long.class)).containsExactly(1L,2L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE source_time_known=FALSE AND occurred_at=received_at",Long.class)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT reported_at FROM alarms WHERE reported_at IS NOT NULL",OffsetDateTime.class)).isEqualTo(edge.plusDays(1));
+        assertThat(jdbc.queryForMap("SELECT group_id,reminder_due FROM alarms WHERE history_only")).containsEntry("group_id",null).containsEntry("reminder_due",false);
+        f.call(HttpMethod.GET,"/api/management/devices/device-a/alarms?response_state=UNHANDLED",root,"tenant-a",null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_trace_entries WHERE action='FIRE_CREATED'",Long.class)).isEqualTo(3L);
+    }
+
+    @Test void defaultGapReviewExpiryAndRecoveryAreIndependent() throws Exception {
+        var at=time.now().minusMinutes(15);
+        String a=fire("tenant-a","device-a",at);
+        fire("tenant-a","device-a",at.plusMinutes(5));
+        String c=fire("tenant-a","device-a",at.plusMinutes(10));
+        assertThat(jdbc.queryForList("SELECT reminder_round FROM alarms ORDER BY occurred_at",Long.class)).containsExactly(1L,1L,1L);
+        f.call(HttpMethod.GET,"/api/management/alarms/"+a+"/members",root,"tenant-a",null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3));
+        f.call(HttpMethod.GET,"/api/management/alarms/"+a+"/members",root,"tenant-b",null,null).andExpect(status().isNotFound());
+        f.call(HttpMethod.POST,"/api/management/alarms/"+c+"/review",root,"tenant-a","review-round",Map.of("expected_revision",0,"conclusion","TEST")).andExpect(status().isOk());
+        var until=jdbc.queryForObject("SELECT review_until FROM alarm_sessions",OffsetDateTime.class);
+        String next=fire("tenant-a","device-a",at.plusMinutes(11));
+        assertThat(jdbc.queryForMap("SELECT response_state,continuing,reminder_due FROM alarms WHERE id=?",next)).containsEntry("response_state","HANDLED").containsEntry("continuing",true).containsEntry("reminder_due",false);
+        assertThat(jdbc.queryForObject("SELECT review_until FROM alarm_sessions",OffsetDateTime.class)).isEqualTo(until);
+        jdbc.update("UPDATE alarm_sessions SET review_until=CURRENT_TIMESTAMP");
+        String renewed=fire("tenant-a","device-a",at.plusMinutes(12));
+        assertThat(jdbc.queryForMap("SELECT response_state,review_round,reminder_due,group_count FROM alarms WHERE id=?",renewed)).containsEntry("response_state","UNHANDLED").containsEntry("review_round",2L).containsEntry("reminder_due",true).containsEntry("group_count",5L);
+        tx.executeWithoutResult(s->lifecycle.recoverDevice("tenant-a","device-a"));
+        fire("tenant-a","device-a",at.plusMinutes(13));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_sessions",Long.class)).isEqualTo(2L);
     }
 
     @Test void concurrentGroupingSerializesToOneOpenSessionWithoutCreatingDuplicateMembers() throws Exception {

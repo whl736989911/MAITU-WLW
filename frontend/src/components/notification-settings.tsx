@@ -30,7 +30,7 @@ export function NotificationConfiguration() {
     <PageHeading eyebrow="NOTIFICATION · 联系人" title="通知联系人" description="维护短信、语音通知的联系人及启用状态。">
       <RefreshButton onClick={rows.refresh}/>
       {canWrite && <Button onClick={() => setEditor({ id: null })}>创建通知联系人</Button>}
-      <PageHelp title="联系人与通知规则"><p>这里维护联系人资料；实际短信、语音收件人和升级间隔在“报警与故障通知规则”页签配置。保存联系人不代表已发送通知。</p><p>号码加密保存，仅展示服务端返回的遮罩，不支持按完整号码搜索。编辑留空保留原号码，不回填明文。</p><p>授权范围栏只缩小读取范围，具体编辑仍绑定一个明确单位。联系方式格式合法不表示号码有效、能接通或通知已送达。</p></PageHelp>
+      <PageHelp title="联系人与火警通知规则"><p>这里维护联系人资料；实际短信、语音收件人和升级间隔在“火警通知规则”页签配置，可按单位、位置（含下级）或具体安装点接收。保存联系人不代表已发送通知。</p><p>号码加密保存，仅展示服务端返回的遮罩，不支持按完整号码搜索。编辑留空保留原号码，不回填明文。</p><p>授权范围栏只缩小读取范围，具体编辑仍绑定一个明确单位。设备异常仅平台展示和留档，不向联系人发送外部通知；联系方式格式合法不表示号码有效、能接通或通知已送达。</p></PageHelp>
     </PageHeading>
     <Card className="list-card"><CardContent>
       <IdentitySearch aria-label="搜索通知联系人" placeholder="按名称或ID查询" onSearch={value => { setPage(1); setKeyword(value) }}/>

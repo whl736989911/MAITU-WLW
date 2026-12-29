@@ -63,7 +63,7 @@ Row固定八键：
 
 - scope固定两键 `{tenant_id,audience:"management"}`，是已fresh授权当前单位，不回显session/token/目录名称。
 - timezone固定 `Asia/Shanghai`；wire时间canonical UTC，页面明确北京时间输入与UTC原始微秒显示/说明，不拿本机时钟推演事实。
-- action_definitions/outcome_definitions各是冻结有序 `{code,label}` 列表（包括唯一UNCLASSIFIED，原值不展示），来自代码常量，不根据审计库DISTINCT值生成、不为此另发目录请求；精确62/14项见第8节冻结附录，按源code ASCII升序、UNCLASSIFIED末项。
+- `action_definitions` 和 `outcome_definitions` 由服务端目录提供，按源代码 ASCII 升序，`UNCLASSIFIED` 在末尾，不展示未分类的原值。
 - coverage固定五键：`{source:"PERSISTED_AUDIT_LOG",scope:"CURRENT_TENANT_ONLY",missing_history:"NOT_RECONSTRUCTED",references:"UUID_ONLY",raw_request_id:"NOT_EXPOSED"}`。
 - total为所有匹配页记录数，不是全单位全部动作数、报警数或审计完整性证明。固定sort `occurred_at DESC,id ASC`，OFFSET页各有独立可移动快照，不承诺跨页无重无漏。as_of为DB wall观测，不作commit watermark，也不额外以as_of截掉源行。
 - 真正readOnly/repeatable-read事务，fresh guard后业务application SELECT固定四条：实际pageSize设置、DB wall、同谓词count、page。身份重查SELECT/框架BEGIN等分列；不是native wire计数。无join、N+1、FOR UPDATE、Java全库扫描、SELECT *或写事务。
@@ -88,91 +88,9 @@ draft/applied分离；显式应用/清空/翻页/刷新/取消，翻页/刷新�
 - Root冻源后唯一新完整package，真Java21/所有static/原11迁移byte不变+V12，baseline377范围外源/旧scripts不变，新H2/nativePG与真实最小管理身份Chrome（含无tenants:read指定单位、客户不可见）+原36同新包原flags兼容；原始截图逐张read后原byte归档、每job实收、只自有JVM/PG17/Node/Chrome/marker/alias/terminal清理，保既存PG18与DSH。
 - 未验证的生产/厂家/真实通知/完整审计覆盖/DB防篡改/Linux/多机/WSS/HA/容量/无丢失/全面安全仍明确不宣称。
 
-## 8. 已审注册表（61源动作+13源结果，各追加唯一UNCLASSIFIED）
+## 8. 动作和结果目录
 
-以下是当前producer的有限注册表，不是DB enum、不证明这些动作在当前单位出现。**wire代码原样保留大小写/连字符**。两个definitions数组各按源code的ASCII字符升序（不用localeCompare），最后追加 `UNCLASSIFIED`，其label精确为“未分类（原值不展示）”。action/outcome两份定义总长度分别62/14、代码唯一；前后端按本表精确校验，不复用NWB八状态。
-
-| action code | label |
-|---|---|
-| LOGIN | 登录 |
-| CHANGE_PASSWORD | 修改密码 |
-| LOGOUT | 退出登录 |
-| REQUEST | 请求鉴权 |
-| BUSINESS_REQUEST | 业务请求 |
-| INVALID_REQUEST | 请求校验 |
-| CHANNEL_UPGRADE | 信号通道握手 |
-| CREATE_UNIT | 创建单位 |
-| UPDATE_UNIT | 更新单位 |
-| CUSTOMER-CREATE | 创建单位账号 |
-| CUSTOMER-UPDATE | 更新单位账号 |
-| CUSTOMER-RESET | 重置单位账号密码 |
-| PLATFORM-CREATE | 创建平台账号 |
-| PLATFORM-UPDATE | 更新平台账号 |
-| PLATFORM-RESET | 重置平台账号密码 |
-| device-register | 设备开户 |
-| device-edit | 编辑设备 |
-| device-migrate | 迁移设备版本 |
-| product-create | 创建产品 |
-| version-create | 创建产品版本 |
-| version-edit | 编辑产品版本 |
-| version-test | 版本合成测试 |
-| version-publish | 发布产品版本 |
-| source-create | 创建接入来源 |
-| source-update | 更新接入来源 |
-| source-rotate | 轮换来源凭据 |
-| source-bind | 绑定主源 |
-| source-detach | 解绑主源 |
-| CAPTURE | 捕获报文 |
-| CAPTURE_DUPLICATE | 记录重复报文 |
-| MESSAGE_PREVIEW | 报文归一化预览 |
-| PARAMETER_SET | 设置参数覆盖 |
-| PARAMETER_CLEAR | 清除参数覆盖 |
-| UPDATE_SETTING | 更新全局设置 |
-| SIMULATE_FIRE | 模拟火警 |
-| SIMULATE_RECOVERY | 模拟恢复 |
-| SIMULATION_DEDUPLICATED | 模拟消息去重 |
-| REVIEW_ALARM | 复核报警 |
-| PROCESSING_SUBMIT | 提交模拟处理任务 |
-| PROCESSING_CANCEL | 取消模拟处理任务 |
-| PROCESSING_SUCCEEDED | 模拟处理成功 |
-| PROCESSING_REJECTED | 模拟处理拒绝 |
-| PROCESSING_RETRY | 模拟处理待重试 |
-| NOTIFICATION_CONTACT_WRITE | 维护通知联系人 |
-| NOTIFICATION_TEMPLATE_CREATE | 创建模拟通知模板 |
-| NOTIFICATION_TEMPLATE_EDIT | 编辑模拟通知模板 |
-| NOTIFICATION_RULE_WRITE | 维护模拟通知规则 |
-| NOTIFICATION_QUEUED | 模拟通知排队 |
-| NOTIFICATION_CANCELLED | 取消模拟通知 |
-| NOTIFICATION_SIMULATION_RECONCILED | 核对不确定模拟结果 |
-| NOTIFICATION_REJECTED | 模拟通知拒绝 |
-| NOTIFICATION_SUPPRESSED | 模拟通知抑制 |
-| NOTIFICATION_SIMULATED_SUCCESS | 模拟通知成功 |
-| NOTIFICATION_SIMULATED_UNCERTAIN | 模拟通知结果不确定 |
-| NOTIFICATION_RETRY_SCHEDULED | 安排模拟通知重试 |
-| NOTIFICATION_SIMULATED_FAILURE | 模拟通知失败 |
-| NOTIFICATION_AUTOMATION_POLICY | 设置自动模拟策略 |
-| NOTIFICATION_AUTOMATION_QUEUED | 自动模拟通知排队 |
-| NOTIFICATION_AUTOMATION_ALREADY_DISPATCHED | 已有模拟派发记录 |
-| NOTIFICATION_AUTOMATION_SKIPPED | 跳过自动模拟通知 |
-| NOTIFICATION_AUTOMATION_REJECTED | 拒绝自动模拟通知 |
-
-| outcome code | label |
-|---|---|
-| SUCCESS | 操作成功 |
-| DENIED | 请求拒绝 |
-| SUCCEEDED | 模拟处理成功 |
-| REJECTED | 已拒绝 |
-| RETRY | 待重试 |
-| SUCCEEDED_SIMULATION | 模拟通知成功 |
-| FAILED | 模拟通知失败 |
-| UNCERTAIN | 模拟结果不确定 |
-| WAIT_RETRY | 等待模拟重试 |
-| SUPPRESSED | 已抑制 |
-| QUEUED | 已排队 |
-| ALREADY_DISPATCHED | 已有派发记录 |
-| SKIPPED | 已跳过 |
-
-限定解释：原Source没有SIMULATE_NORMAL、PROCESSING_PENDING/RUNNING/EXPIRED/CANCELLED审计动作，也没有outcome CANCELLED/PENDING/RUNNING/EXPIRED/SIMULATION_RECONCILED；这类值若以后进入源表仍先归UNCLASSIFIED，不猜补。取消/人工核对的audit outcome是SUCCESS；自动/人工排队共用NOTIFICATION_QUEUED；planner另有四类真实结果。version-test的SUCCESS仅表示测试记录保存，不保证evaluation.passed。静态注册表含11项当前producer固定null-tenant动作（PLATFORM三项、product/version五项、UPDATE_SETTING、NOTIFICATION_TEMPLATE_CREATE/EDIT），本接口仍不读取其全局记录，相应筛选可为0，不能加global OR或用target反推单位。
+[AuditRecordCatalog](../backend/src/main/java/com/fireplatform/audit/AuditRecordCatalog.java) 是代码和标签的唯一来源，不根据当前单位已有数据推断。
 
 ## 9. 实际SQL预算与引用实现门
 

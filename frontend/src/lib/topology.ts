@@ -43,7 +43,7 @@ export const topologyApi = {
       decode: raw => pageOf(raw, 'items') as unknown as GatewayPage,
     })
   },
-  links(tenantId: string, page: number, filters: { gateway_id?: string; keyword?: string; child_kind?: string; state?: string }, signal?: AbortSignal) {
+  links(tenantId: string, page: number, filters: { gateway_id?: string; device_id?: string; keyword?: string; child_kind?: string; state?: string }, signal?: AbortSignal) {
     const params = new URLSearchParams({ page: String(page) })
     for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
     return request<LinkPage>(`/${useSession.getState().audience}/topology/links?${params}`, {

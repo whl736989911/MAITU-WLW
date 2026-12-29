@@ -6,7 +6,7 @@ import { useSession } from '@/lib/store'
 import { customer, response } from './fixtures'
 import type { NotificationCustomerAccount, NotificationCustomerOrder } from '@/lib/types'
 
-const order: NotificationCustomerOrder = { id: 'history-order', channel: 'VOICE', quantity: 5, amount_cents: 125, status: 'PENDING', payment_state: 'ACCEPTED', code_url: 'weixin://qa-only-no-live-payment', expires_at: null, created_at: '2026-11-12T01:00:00Z', paid_at: null }
+const order: NotificationCustomerOrder = { id: 'history-order', channel: 'VOICE', quantity: 5, amount_cents: 125, status: 'PENDING', payment_state: 'ACCEPTED', code_url: 'weixin://qa-only-no-live-payment', expires_at: null, created_at: '2026-11-12T01:00:00Z', paid_at: null, recharge_source: 'CUSTOMER', recharge_kind: 'WECHAT', target_type: 'PLACE', target_id: 'place-1', target_name: '205室', target_path: '单位A / 东楼 / 205室', created_by: 'customer-a', created_by_username: 'customer-a', created_by_name: '客户甲' }
 beforeEach(() => { useSession.getState().clear();localStorage.clear();sessionStorage.clear();useSession.getState().login({ ...customer, permissions: ['notification-recharge:read'] }, 'customer') })
 afterEach(() => { vi.useRealTimers() })
 function setup(accounts: NotificationCustomerAccount[] = []) {
@@ -69,6 +69,25 @@ describe('客户端已有充值订单', () => {
     await act(async () => state.resolve!(response(order)))
     expect(screen.queryByText(/订单号 history-order/)).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: '微信支付二维码' })).not.toBeInTheDocument()
+  })
+  it('充值记录只显示用户充值来源并保留账号与目标快照', async () => {
+    setup()
+    await screen.findByText('我的充值记录')
+    expect(screen.getByText('用户充值')).toBeInTheDocument()
+    expect(screen.getByText('位置账户 · 单位A / 东楼 / 205室')).toBeInTheDocument()
+    expect(screen.getByText('客户甲（customer-a）')).toBeInTheDocument()
+    expect(screen.queryByText(/支付方式|充值方式/)).not.toBeInTheDocument()
+  })
+  it('实际可用总数含共享资源，低余额提醒按可用总数判断且短信语音独立', async () => {
+    setup([
+      { account_id: 'point-account', owner_type: 'POINT', owner_id: 'point-1', owner_name: '西侧门口', sms_total: 5, sms_used: 0, sms_remaining: 5, voice_total: 0, voice_used: 0, voice_remaining: 0, sms_available_total: 50, voice_available_total: 0, sms_shared: true, voice_shared: false, enabled: true, updated_at: null },
+      { account_id: 'place-account', owner_type: 'PLACE', owner_id: 'place-1', owner_name: '205室', sms_total: 49, sms_used: 0, sms_remaining: 49, voice_total: 10, voice_used: 0, voice_remaining: 10, sms_available_total: 49, voice_available_total: 10, sms_shared: false, voice_shared: false, enabled: true, updated_at: null },
+    ])
+    await screen.findByText('安装点账户')
+    expect(screen.getByText('含可用共享资源，并非本目标独占')).toBeInTheDocument()
+    expect(screen.getByText('语音已用尽')).toBeInTheDocument()
+    expect(screen.getByText('短信剩余 49，低于 50 次提醒线')).toBeInTheDocument()
+    expect(screen.queryByText(/短信剩余 50/)).not.toBeInTheDocument()
   })
   it('自动读取失败暂停旧二维码，恢复读取后才恢复展示', async () => {
     vi.useFakeTimers({ toFake: ['setInterval','clearInterval'] })

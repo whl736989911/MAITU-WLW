@@ -38,13 +38,16 @@ public class OfflinePolicySql {
                 AND pol_device.scope_id=d.id AND pol_device.parameter_key='offline_threshold_minutes'
             """+PLACE_POLICY;
     }
-    public String connectivityJoins() { return joins()+" LEFT JOIN (SELECT tenant_id,device_id,MAX(observed_at) AS last_heartbeat_at FROM legacy_ingest_events WHERE kind='HEARTBEAT' AND observed_at IS NOT NULL GROUP BY tenant_id,device_id) pol_heartbeat ON pol_heartbeat.tenant_id=d.tenant_id AND pol_heartbeat.device_id=d.id "; }
     public String columns() { return "pol_global.setting_value AS policy_global_value,pol_global.revision AS policy_global_revision,pol_tenant.override_value AS policy_tenant_value,pol_tenant.revision AS policy_tenant_revision,pol_place.override_value AS policy_place_value,pol_place.scope_id AS policy_place_id,pol_place.revision AS policy_place_revision,pol_device.override_value AS policy_device_value,pol_device.revision AS policy_device_revision,pol_clock.evaluated_at AS policy_evaluated_at"; }
     public String value() { return "COALESCE(pol_device.override_value,pol_place.override_value,pol_tenant.override_value,pol_global.setting_value)"; }
     public String cutoff() { return postgres ? "(pol_clock.evaluated_at - ("+value()+" * INTERVAL '1 minute'))" : "DATEADD('MINUTE', -"+value()+", pol_clock.evaluated_at)"; }
-    public String online() { return "d.last_message_at >= "+cutoff(); }
-    public String offline() { return "pol_heartbeat.last_heartbeat_at IS NOT NULL AND d.last_message_at < "+cutoff(); }
-    public String unconfirmedTimeout() { return "pol_heartbeat.last_heartbeat_at IS NULL AND d.last_message_at < "+cutoff(); }
+    /** Timed heartbeat evidence after the evaluation clock is rejected; stale devices without it stay UNKNOWN. */
+    private String heartbeatEvidence() { return "EXISTS (SELECT 1 FROM legacy_ingest_events hb WHERE hb.tenant_id=d.tenant_id AND hb.device_id=d.id AND hb.kind='HEARTBEAT' AND hb.history_only=FALSE AND hb.observed_at<=pol_clock.evaluated_at)"; }
+    /** The last valid active report starts the interval; a future timestamp is abnormal evidence, never ONLINE. */
+    public String online() { return "d.last_message_at IS NOT NULL AND d.last_message_at <= pol_clock.evaluated_at AND d.last_message_at >= "+cutoff(); }
+    /** Only a device with valid timed heartbeat evidence may be inferred OFFLINE. */
+    public String offline() { return heartbeatEvidence()+" AND d.last_message_at IS NOT NULL AND d.last_message_at < "+cutoff(); }
+    public String unconfirmedTimeout() { return "d.last_message_at IS NOT NULL AND NOT ("+online()+") AND NOT ("+offline()+")"; }
     public String connectivity() { return "CASE WHEN d.last_message_at IS NULL THEN 'UNACTIVATED' WHEN "+online()+" THEN 'ONLINE' WHEN "+offline()+" THEN 'OFFLINE' ELSE 'UNKNOWN' END"; }
     public ParameterModels.Effective effective(ResultSet rs,String tenant,String device) throws SQLException {
         Long own=rs.getObject("policy_device_value",Long.class), place=rs.getObject("policy_place_value",Long.class), unit=rs.getObject("policy_tenant_value",Long.class);

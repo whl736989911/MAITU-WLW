@@ -71,8 +71,7 @@ public class RuleFlowCompiler {
         String scopeMode = "ALL";
         List<String> systemTypes = List.of();
         List<String> faultExcludes = List.of();
-        boolean faultNotify = false;
-        String faultNodeId = null, pushNodeId = null;
+        String pushNodeId = null;
         int faultSilence = 0;
         boolean faultVoice = false;
         List<String> faultVoiceTypes = List.of();
@@ -110,11 +109,10 @@ public class RuleFlowCompiler {
                     if (fault != null) faultExcludes = stringList(node, fault.get("excludeCodes"), 64, 64, "故障排除事件代码", issues);
                 }
                 case RuleFlowCatalog.FAULT -> {
-                    faultNodeId = node.id();
-                    Boolean notify = bool(node, node.config().get("notify"), "故障通知开关", issues);
+                    if (node.config().containsKey("notify") && Boolean.TRUE.equals(bool(node, node.config().get("notify"), "故障通知开关", issues)))
+                        issues.add(error(node, "FAULT_NOTIFICATION_RETIRED", "故障仅在平台留档，请先移除旧故障外发设置。"));
                     Integer silence = integer(node, node.config().get("silenceMinutes"), 0, 1440, "故障静音间隔", issues);
                     Boolean voice = bool(node, node.config().get("voiceEnabled"), "故障播报开关", issues);
-                    faultNotify = Boolean.TRUE.equals(notify);
                     faultSilence = silence == null ? 0 : silence;
                     faultVoice = Boolean.TRUE.equals(voice);
                     faultVoiceTypes = stringList(node, node.config().get("voiceTypes"), 32, 64, "故障播报类型", issues);
@@ -190,10 +188,7 @@ public class RuleFlowCompiler {
             }
         }
 
-        if (!faultNotify && (hasReceiver(receivers.get("FAULT"), "SMS") || hasReceiver(receivers.get("FAULT"), "VOICE")))
-            issues.add(new RuleFlowModels.Issue(faultNodeId, "ERROR", "FAULT_NOTIFY_CONTRADICTION",
-                "故障处理节点关闭了故障通知，但通道节点仍选择了故障范围；请二选一。"));
-        if (Boolean.FALSE.equals(pushMessage) && (hasReceiver(receivers.get("FIRE"), "SMS") || hasReceiver(receivers.get("FAULT"), "SMS")))
+        if (Boolean.FALSE.equals(pushMessage) && hasReceiver(receivers.get("FIRE"), "SMS"))
             issues.add(new RuleFlowModels.Issue(pushNodeId, "ERROR", "PUSH_MESSAGE_CONTRADICTION",
                 "推送方式节点关闭了消息派发，但短信通道仍选择了接收人；请二选一。"));
         if (hasErrors(issues)) return emptyPlan(definition, draftRevision, issues);
@@ -222,17 +217,15 @@ public class RuleFlowCompiler {
         }
         if (annotationFields.isEmpty()) annotationFields = RuleFlowCatalog.ANNOTATION_FIELDS;
         boolean smsFire = hasReceiver(receivers.get("FIRE"), "SMS"), voiceFire = hasReceiver(receivers.get("FIRE"), "VOICE");
-        boolean smsFault = hasReceiver(receivers.get("FAULT"), "SMS"), voiceFault = hasReceiver(receivers.get("FAULT"), "VOICE");
-        if (faultVoice && !voiceFault) voiceFault = true;
-        boolean anyChannel = smsFire || voiceFire || smsFault || voiceFault;
+        boolean anyChannel = smsFire || voiceFire;
         boolean voiceRelevant = definition.nodes().stream().anyMatch(node ->
             node.type().equals(RuleFlowCatalog.VOICE) || node.type().equals(RuleFlowCatalog.FAULT) || node.type().equals(RuleFlowCatalog.ANNOTATE));
         if (voiceRelevant) {
             voice.put("alarmEnabled", voiceFire);
             voice.put("alarmTypes", voiceFire ? List.of("FIRE") : List.of());
             voice.put("alarmFields", List.copyOf(annotationFields));
-            voice.put("faultEnabled", voiceFault);
-            voice.put("faultTypes", voiceFault ? List.copyOf(faultVoiceTypes) : List.of());
+            voice.put("faultEnabled", faultVoice);
+            voice.put("faultTypes", faultVoice ? List.copyOf(faultVoiceTypes) : List.of());
             voice.put("faultFields", List.copyOf(annotationFields));
             voice.put("continuous", Boolean.TRUE.equals(voice.get("continuous")));
             put(baseValue, "voiceBroadcast", voice, "voiceBroadcast", owned, diffs);
@@ -259,8 +252,7 @@ public class RuleFlowCompiler {
             owned.add("unitService");
         }
 
-        // ---- notification rules, one per event scope ----
-        for (String scope : List.of("FIRE", "FAULT")) {
+        for (String scope : RuleFlowCatalog.EVENT_SCOPES) {
             List<Map<String, Object>> contacts = receivers.get(scope);
             if (contacts.isEmpty()) continue;
             Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
@@ -289,7 +281,7 @@ public class RuleFlowCompiler {
                         + " 请补充" + (required.equals("SMS") ? "短信" : "语音") + "通道节点，或去掉该事件范围。"));
             }
             for (var entry : grouped.entrySet()) {
-                List<Long> levels = entry.getValue().stream().map(item -> ((Number) item.get("level")).longValue()).sorted().toList();
+                List<Long> levels = entry.getValue().stream().map(item -> ((Number) item.get("level")).longValue()).distinct().sorted().toList();
                 if (levels.getFirst() != 1L || levels.get(levels.size() - 1) != levels.size())
                     issues.add(new RuleFlowModels.Issue(startNode(definition), "ERROR", "LEVEL_GAP",
                         entry.getKey() + " 接收等级必须从1开始连续，不能跳级。"));

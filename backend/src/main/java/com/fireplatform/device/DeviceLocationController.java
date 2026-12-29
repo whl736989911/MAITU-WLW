@@ -27,6 +27,12 @@ public class DeviceLocationController {
         return locations.clear(actor,security.tenant(request),id,body.expected_revision());
     }
 
+    @GetMapping("/devices/{id}/location")
+    public DeviceLocationService.Coordinates coordinates(@PathVariable String id,HttpServletRequest request) {
+        var actor=security.require(request,"device:read","management");
+        return locations.coordinates(actor.user().id(),security.tenant(request),id);
+    }
+
     @GetMapping("/devices/distribution") public DeviceLocationService.Distribution distribution(HttpServletRequest request) {
         var actor=security.require(request,"device:read","management");
         if(request.getParameterMap().entrySet().stream().anyMatch(e->!java.util.Set.of("scope_selected","scope_tenant_ids","scope_place_ids").contains(e.getKey())||e.getValue().length!=1)) throw ApiError.bad("范围筛选参数无效或重复");

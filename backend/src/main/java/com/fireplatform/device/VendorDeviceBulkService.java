@@ -81,7 +81,7 @@ public class VendorDeviceBulkService {
                             legacy.requireNewTerminalIdentity(row.upstreamDeviceId());
                     }
                     var registration=new VendorDeviceInputs.Register("LEGACY_REALTIME",row.name(),row.serial(),row.placeId(),
-                            row.address(),row.legacyProfileId(),row.upstreamDeviceId());
+                            row.address(),row.legacyProfileId(),row.upstreamDeviceId(),null,null,null);
                     id=legacy.registerAuthorized(actor,tenant,rowKey,registration,requestId);
                 } else {
                     id=hikvision.registerAuthorizedBySerial(actor,tenant,rowKey,row.name(),row.serial(),row.placeId(),row.address(),requestId);

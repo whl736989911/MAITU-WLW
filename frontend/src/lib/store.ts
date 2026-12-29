@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { allowedPage, pagePermission, type Audience, type AuthResponse, type PageName } from './types'
 
-const landingPages = Object.keys(pagePermission) as PageName[]
+const landingPages: PageName[] = (Object.keys(pagePermission) as PageName[]).filter(page => page !== 'my-profile')
+landingPages.push('my-profile')
 
 // Deliberately no persist middleware, localStorage, sessionStorage, cookies or token logging.
 interface Session {

@@ -24,16 +24,13 @@ type ActionKind = 'open' | 'assign' | 'worklog' | 'submit' | 'review' | 'reopen'
 export function MaintenanceWorkOrdersPage() {
   const s = useSession()
   const correct = s.audience === 'management' ? s.user?.user_type === 'PLATFORM' : s.user?.user_type === 'CUSTOMER'
-  if (!s.token || !correct || s.user?.must_change_password || !s.permissions.includes('maintenance:read') || String(s.page) !== PAGE)
+  if (!s.token || s.audience === 'field' || !correct || s.user?.must_change_password || !s.permissions.includes('maintenance:read') || String(s.page) !== PAGE)
     return <Empty title="当前无维修工单读取范围"/>
   const frame = `${s.authGeneration}`
   return <Content key={frame} permissions={[...s.permissions]} audience={s.audience} sessionTenant={s.user?.tenant_id ?? ''}
     scopeTenantIds={[...s.scopeTenantIds]} scopePlaceIds={[...s.scopePlaceIds]}/>
 }
 
-function StatusOptions() {
-  return <><option value="">全部状态</option>{WORK_ORDER_STATUSES.map(value => <option key={value} value={value}>{value}</option>)}</>
-}
 
 function Content({ permissions, audience, sessionTenant, scopeTenantIds, scopePlaceIds }: {
   permissions: string[]; audience: 'management' | 'customer'; sessionTenant: string
@@ -220,7 +217,9 @@ function Content({ permissions, audience, sessionTenant, scopeTenantIds, scopePl
       <h2>工单队列</h2>
       <form className="search-form" onSubmit={search} style={{ ...wrap, flexWrap: 'wrap', marginBottom: 12 }}>
         <Input aria-label="工单关键字" value={keywordDraft} maxLength={100} onChange={event => setKeywordDraft(event.target.value)} placeholder="标题 / 说明 / 设备名（字面匹配）"/>
-        <select aria-label="工单状态" className="native-select" value={query.status} onChange={event => { if (freezeNavigation) return; choose(null); setQuery(current => ({ ...current, page: 1, status: event.target.value })) }}><StatusOptions/></select>
+        <select aria-label="工单状态" className="native-select" value={query.status} onChange={event => { if (freezeNavigation) return; choose(null); setQuery(current => ({ ...current, page: 1, status: event.target.value })) }}>
+          <option value="">全部状态</option>{WORK_ORDER_STATUSES.map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
         <Button type="submit" variant="outline" disabled={freezeNavigation}>查询工单</Button>
       </form>
       {list.loading ? <Loading/> : list.error != null ? <ErrorNotice error={list.error} retry={list.refresh}/> : list.data ? <>

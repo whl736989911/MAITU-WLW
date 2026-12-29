@@ -37,8 +37,7 @@ public class LegacyDecodeService {
             String kind = kind(decoded.method());
             if (outerKind.equals("OTHER") || kind.equals("ALARM")) outerKind = kind;
             JsonNode params = paramsObject(decoded.params());
-            if (battery == null && params.path("battery").isNumber()) battery = params.path("battery").decimalValue();
-            if (battery == null && params.path("battery_value").isNumber()) battery = params.path("battery_value").decimalValue();
+            if (battery == null) battery = battery(params);
             events.add(new LegacyNormalizedEvent.LegacyEvent(kind, decoded.method(), json(params), null));
         }
         return new LegacyNormalizedEvent(binding.tenantId(), binding.deviceId(), vendorDeviceId, binding.platform(),
@@ -49,6 +48,19 @@ public class LegacyDecodeService {
         String raw = json(Map.of("payloadHex", payloadHex == null ? "" : payloadHex));
         var event = new LegacyNormalizedEvent.LegacyEvent("OTHER", "thing.event.other", raw, null);
         return new LegacyNormalizedEvent(tenantId, deviceId, vendorDeviceId, platform, "OTHER", null, null, true, List.of(event));
+    }
+
+    private static BigDecimal battery(JsonNode params) {
+        BigDecimal value = decimal(params.get("battery"));
+        return value == null ? decimal(params.get("battery_value")) : value;
+    }
+
+    private static BigDecimal decimal(JsonNode node) {
+        if (node == null || node.isNull()) return null;
+        if (node.isNumber()) return node.decimalValue();
+        if (!node.isTextual() || node.asText().isBlank()) return null;
+        try { return new BigDecimal(node.asText().trim()); }
+        catch (NumberFormatException ignored) { return null; }
     }
 
     private JsonNode paramsObject(Object value) {

@@ -12,7 +12,6 @@ import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -24,17 +23,15 @@ import org.springframework.stereotype.Component;
  *
  * <p>It never creates a legacy ingest receipt, never fires or recovers a device, never forwards the raw frame and
  * never writes a second alert truth. Fire/recovery lifecycle stays with {@link MessageApplyCommands}; this bridge
- * only records the already-applied source fact. Fault subscription decisions are delegated to the existing
- * configuration consumer so a generic fault becomes exactly one notification path, never a parallel one.
+ * only records the already-applied source fact. Distinct fault reports remain available to anomaly history.
  */
 @Component
 public class GenericFactBridge {
     private static final List<String> APPLICABLE=List.of("FIRE","FAULT","RECOVERY","HEARTBEAT","PARAM","OTHER");
     public record Evidence(String eventId,String measurementEventId) { }
-    private final JdbcTemplate jdbc; private final ObjectMapper json; private final AlarmBaseConfigurationEventConsumer configuration; private final Clock clock; private final long dedupSeconds;
-    public GenericFactBridge(JdbcTemplate jdbc,ObjectMapper json,AlarmBaseConfigurationEventConsumer configuration,Clock clock,
-            @Value("${fire.legacy.alarm-dedup-seconds:180}") long dedupSeconds) {
-        this.jdbc=jdbc; this.json=json; this.configuration=configuration; this.clock=clock; this.dedupSeconds=Math.max(0,dedupSeconds);
+    private final JdbcTemplate jdbc; private final ObjectMapper json; private final AlarmBaseConfigurationEventConsumer configuration; private final Clock clock;
+    public GenericFactBridge(JdbcTemplate jdbc,ObjectMapper json,AlarmBaseConfigurationEventConsumer configuration,Clock clock) {
+        this.jdbc=jdbc; this.json=json; this.configuration=configuration; this.clock=clock;
     }
     /** Record one applied source fact plus its declared readings; {@code notify=false} keeps history without effects. */
     public Evidence record(String tenant,String deviceId,String rawMessageId,String sourcePlatform,OffsetDateTime observedAt,
@@ -48,19 +45,10 @@ public class GenericFactBridge {
         String kind=switch(eventType) { case "FIRE" -> "ALARM"; case "RECOVERY" -> "ALARM"; case "FAULT" -> "FAULT"; case "HEARTBEAT" -> "HEARTBEAT"; default -> "OTHER"; };
         String method=switch(eventType) { case "FIRE" -> "GENERIC_FIRE"; case "RECOVERY" -> "RECOVERY"; case "FAULT" -> "GENERIC_FAULT"; case "HEARTBEAT" -> "GENERIC_HEARTBEAT"; default -> "GENERIC_EVENT"; };
         String businessCode=businessCode(eventType,sourceEventValue);
-        if("FAULT".equals(eventType) && notify && !recentFault(tenant,deviceId,businessCode,observedAt))
-            eventId=insert(tenant,deviceId,rawMessageId,sourcePlatform,observedAt,kind,method,eventParams(eventType,sourceEventValue,businessCode),businessCode,"EVENT",notify);
-        else if(!"FAULT".equals(eventType) || !notify)
-            eventId=insert(tenant,deviceId,rawMessageId,sourcePlatform,observedAt,kind,method,eventParams(eventType,sourceEventValue,businessCode),businessCode,"EVENT",notify);
+        eventId=insert(tenant,deviceId,rawMessageId,sourcePlatform,observedAt,kind,method,eventParams(eventType,sourceEventValue,businessCode),businessCode,"EVENT",notify);
         if(readings!=null && !readings.isEmpty())
             measurementId=insert(tenant,deviceId,rawMessageId,sourcePlatform,observedAt,"PARAM","GENERIC_MEASUREMENT",measurementParams(readings),businessCode,"PARAM",notify);
         return new Evidence(eventId,measurementId);
-    }
-    private boolean recentFault(String tenant,String deviceId,String businessCode,OffsetDateTime observedAt) {
-        if(observedAt==null || dedupSeconds==0) return false;
-        Long duplicates=jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events e WHERE e.tenant_id=? AND e.device_id=? AND e.kind='FAULT' AND e.business_code=? AND e.observed_at BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM legacy_ingest_events r WHERE r.tenant_id=e.tenant_id AND r.device_id=e.device_id AND r.method='RECOVERY' AND r.observed_at>=e.observed_at)",
-            Long.class,tenant,deviceId,businessCode,observedAt.minusSeconds(dedupSeconds),observedAt);
-        return duplicates!=null && duplicates>0;
     }
     private String insert(String tenant,String deviceId,String rawMessageId,String sourcePlatform,OffsetDateTime observedAt,
             String kind,String method,String paramsJson,String businessCode,String discriminator,boolean notify) {
@@ -68,9 +56,10 @@ public class GenericFactBridge {
         var existing=recent(businessKey,tenant,deviceId);
         if(existing!=null) return existing;
         String id=UUID.randomUUID().toString();
+        var occurrence=com.fireplatform.shared.OccurrenceLocations.resolve(jdbc,tenant,deviceId,observedAt,OffsetDateTime.now(clock));
         try {
-            jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,message_id,device_id,kind,method,params_json,observed_at,created_at,business_key,business_code,raw_message_id,source_platform) VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?)",
-                id,tenant,deviceId,kind,method,paramsJson,observedAt,OffsetDateTime.now(clock),businessKey,bounded(businessCode,64),rawMessageId,bounded(sourcePlatform,64));
+            jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,message_id,device_id,kind,method,params_json,observed_at,created_at,business_key,business_code,raw_message_id,source_platform,location_kind,assignment_id,point_id,place_id,location_address) VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                id,tenant,deviceId,kind,method,paramsJson,observedAt,OffsetDateTime.now(clock),businessKey,bounded(businessCode,64),rawMessageId,bounded(sourcePlatform,64),occurrence.kind(),occurrence.assignmentId(),occurrence.pointId(),occurrence.placeId(),"POINT".equals(occurrence.kind())?occurrence.address():null);
         } catch(DuplicateKeyException concurrent) { return recent(businessKey,tenant,deviceId); }
         if(notify && "FAULT".equals(kind)) configuration.onLegacyFaultEvidence(tenant,id,deviceId,businessCode,observedAt);
         return id;

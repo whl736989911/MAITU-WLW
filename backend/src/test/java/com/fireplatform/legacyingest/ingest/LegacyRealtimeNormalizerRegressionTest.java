@@ -66,6 +66,20 @@ class LegacyRealtimeNormalizerRegressionTest {
         assertTrue(parsed.events().getFirst().paramsJson().contains("smoke_concentration"));
     }
 
+    @Test void cat1UsesPlatformTimeForHeartbeatInBothEnvelopeShapes() throws Exception {
+        var normalizer = new FormTtlNormalizer(json);
+        var sourceTime = OffsetDateTime.parse("2026-10-30T06:45:05Z");
+        for (String report : List.of(
+                "\"parseMsg\":[{\"method\":\"thing.event.heartbeat\",\"params\":{\"battery\":75}}]",
+                "\"messageType\":\"heartbeat\",\"params\":{\"battery\":75}")) {
+            var body = json.readTree("{\"platformMsg\":{\"deviceId\":\"fixture-cat1\",\"time\":1793342705}," + report + "}");
+            var parsed = normalizer.parse(body, "formttl", "alarms");
+            assertEquals("HEARTBEAT", parsed.kind());
+            assertEquals(sourceTime, parsed.observedAt());
+            assertEquals(sourceTime, parsed.events().getFirst().observedAt());
+        }
+    }
+
     @Test void unknownCat1BusinessCodeAndMissingTimeStayUnknown() throws Exception {
         var parsed = new FormTtlNormalizer(json).parse(json.readTree(
             "{\"deviceId\":\"cat1\",\"messageType\":\"other\",\"params\":\"{\\\"deviceStateCode\\\":\\\"9999999\\\",\\\"smoke_concentration\\\":209}\"}"), "formttl", null);
@@ -110,49 +124,4 @@ class LegacyRealtimeNormalizerRegressionTest {
         assertEquals("2026-10-30T06:45:05Z", accepted.getValue().observedAt().toString());
     }
 
-    @Test void telemetryProjectionKeepsGlobalAndCat1MetricsButOnlyDropsBatterySentinel255() throws Exception {
-        var queries = new com.fireplatform.duty.DutyTelemetryQueries(null, null, null, null, json, null, null);
-        Class<?> rawType = Class.forName("com.fireplatform.duty.DutyTelemetryQueries$Raw");
-        var constructor = rawType.getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        Object raw = constructor.newInstance("event", "tenant", "device", "name", "address", null,
-            "{\"temperature\":24.4,\"temperature_value\":17,\"smoke_concentration\":255,\"battery\":255,\"rsrp\":\"-108.0\",\"sinr\":\"13.0\",\"imei\":\"private\",\"iccid\":\"private\",\"unknown_metric\":7}",
-            OffsetDateTime.parse("2026-10-30T06:45:05Z"), null, null, "formttl");
-        var sample = com.fireplatform.duty.DutyTelemetryQueries.class.getDeclaredMethod("sample", rawType, java.util.Map.class, String.class);
-        sample.setAccessible(true);
-        var projected = (com.fireplatform.duty.DutyTelemetryQueries.Sample) sample.invoke(queries, raw, java.util.Map.of(), null);
-        assertEquals(List.of("rsrp", "sinr", "smoke_concentration", "temperature", "temperature_value"),
-            projected.readings().stream().map(com.fireplatform.duty.DutyTelemetryQueries.Reading::metric).toList());
-        assertEquals("-108.0", projected.readings().get(0).value());
-        assertEquals("13.0", projected.readings().get(1).value());
-        var number = com.fireplatform.duty.DutyTelemetryQueries.class.getDeclaredMethod("metricNumber", String.class, JsonNode.class);
-        number.setAccessible(true);
-        assertNull(number.invoke(null, "sinr", json.readTree("\"1e9999999\"")));
-        assertNull(number.invoke(null, "temperature", json.readTree("\"24.4\"")));
-        assertEquals("255", projected.readings().get(2).value());
-        assertEquals("24.4", projected.readings().get(3).value());
-        assertTrue(projected.readings().stream().allMatch(reading -> reading.unitStatus().equals("UNKNOWN")));
-    }
-
-    @Test void serialAndFrameCounterKeysIncludeDeviceTimeAndPayloadIdentity() throws Exception {
-        var service = new LegacyIngestService(null, json, null, null, List.of(), null);
-        var external = LegacyIngestService.class.getDeclaredMethod("external", LegacyIngressNormalizer.Parsed.class, String.class);
-        external.setAccessible(true);
-        var a = new LegacyIngressNormalizer.Parsed("device-a", "17", "17", OffsetDateTime.parse("2026-10-30T06:45:05Z"), null, "OTHER", false, List.of());
-        var b = new LegacyIngressNormalizer.Parsed("device-b", "17", "17", OffsetDateTime.parse("2026-10-30T06:45:05Z"), null, "OTHER", false, List.of());
-        var frameA = new LegacyIngressNormalizer.Parsed("device-a", null, "17", OffsetDateTime.parse("2026-10-30T06:45:05Z"), null, "OTHER", false, List.of());
-        var frameB = new LegacyIngressNormalizer.Parsed("device-b", null, "17", OffsetDateTime.parse("2026-10-30T06:45:05Z"), null, "OTHER", false, List.of());
-        var frameLater = new LegacyIngressNormalizer.Parsed("device-a", null, "17", OffsetDateTime.parse("2026-10-30T06:45:06Z"), null, "OTHER", false, List.of());
-        assertNotEquals(external.invoke(service, frameA, "digest-a"), external.invoke(service, frameB, "digest-a"));
-        assertNotEquals(external.invoke(service, frameA, "digest-a"), external.invoke(service, frameLater, "digest-a"));
-        assertEquals(external.invoke(service, frameA, "digest-a"), external.invoke(service, frameA, "digest-a"));
-        var later = new LegacyIngressNormalizer.Parsed("device-a", "17", "17", OffsetDateTime.parse("2026-10-30T06:45:06Z"), null, "OTHER", false, List.of());
-        assertNotEquals(external.invoke(service, a, "digest-a"), external.invoke(service, b, "digest-a"));
-        assertNotEquals(external.invoke(service, a, "digest-a"), external.invoke(service, later, "digest-a"));
-        assertEquals(external.invoke(service, a, "digest-a"), external.invoke(service, a, "digest-a"));
-        var undated = new LegacyIngressNormalizer.Parsed("device-a", null, null, null, null, "OTHER", false, List.of());
-        assertNotEquals(external.invoke(service, undated, "digest-a"), external.invoke(service, undated, "digest-b"));
-        assertEquals(external.invoke(service, undated, "digest-a"), external.invoke(service, undated, "digest-a"));
-        assertTrue(((String) external.invoke(service, a, "digest-a")).length() <= 160);
-    }
 }

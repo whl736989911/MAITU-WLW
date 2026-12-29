@@ -1,0 +1,142 @@
+/* Maintenance archive (#work), abnormal handling (#faults) and shared registration drawer. */
+#work, #faults {display:flex;flex-direction:column;gap:16px;min-width:0}
+#work .panel, #faults .panel {min-width:0;padding:18px 20px;overflow:visible}
+#work h2, #faults h2 {font-size:19px;line-height:1.35;margin:0}
+#work h3, #faults h3 {font-size:16px;line-height:1.4;margin:0}
+#work p, #faults p {margin:0}
+.mntMuted {margin:3px 0 0;color:var(--muted,#536878);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
+.mntSnapshot {margin:3px 0 0;font-weight:600;overflow-wrap:anywhere}
+
+.mntHead {display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px 18px;min-width:0}
+.mntHead > div:first-child {flex:1 1 260px;min-width:0}
+#work .sub, #faults .sub {margin-top:5px;padding-top:0;border-top:0;color:var(--muted,#536878);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.mntStats {display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 22px;margin-top:12px;color:var(--muted,#536878);font-size:12.5px;line-height:1.6}
+.mntStats span {white-space:normal}
+.mntStats b {margin-right:5px;color:var(--ink,#192d48);font:600 23px/1.2 Consolas,monospace;font-variant-numeric:tabular-nums}
+.mntSectionHead {justify-content:space-between;gap:4px 12px;margin-bottom:2px}
+.mntSectionHead small {color:var(--muted,#536878);font-size:12.5px;font-weight:400}
+
+/* ---------- filters and export ---------- */
+.mntFilters {display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 12px;margin-top:12px}
+.mntField {display:flex;flex:1 1 132px;flex-direction:column;align-items:stretch;gap:4px;min-width:0;margin:0;padding:0;color:var(--muted,#536878);font-size:12px;font-weight:600;line-height:1.45;cursor:auto}
+.mntField--search {flex:1 1 240px}
+.mntField > span {display:block}
+.mntField :is(input,select) {display:block;width:100%;min-width:0;min-height:42px;height:auto;margin:0;padding:7px 9px;border:1px solid var(--line,#d9e2e7);border-radius:6px;background:var(--paper,#fff);color:var(--ink,#192d48);font-family:inherit;font-size:13px;font-weight:400;line-height:1.4;cursor:auto}
+.mntField select {cursor:pointer}
+.mntField input[type="date"], .mntField input[type="search"] {cursor:text}
+.mntFilterActions {display:flex;flex:0 0 auto;align-items:flex-end}
+.mntFilterActions button {min-height:42px;padding:7px 12px;font-size:13px}
+.mntExport {display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line,#d9e2e7)}
+.mntExport .mntField {flex:0 1 230px;max-width:260px}
+.mntExport button {min-height:42px;padding:7px 14px;font-size:13px}
+#workExportHint {flex:1 1 100%;color:var(--muted,#536878);font-size:12.5px;line-height:1.6}
+
+/* ---------- archive rows ---------- */
+.mntList {display:flex;flex-direction:column;margin-top:10px;min-width:0}
+.mntRow {display:grid;grid-template-columns:26px minmax(124px,150px) minmax(108px,148px) minmax(0,1fr);align-items:start;gap:8px 12px;padding:12px 0;border-top:1px solid var(--line,#d9e2e7);min-width:0;font-size:13px;line-height:1.6}
+.mntRow:last-child {border-bottom:1px solid var(--line,#d9e2e7)}
+.mntSelect {display:flex;justify-content:center;align-items:flex-start;margin:0;padding:0;min-height:24px;cursor:pointer}
+.mntSelect input {display:inline-block;width:18px;min-width:18px;height:18px;min-height:18px;margin:2px 0 0;padding:0;accent-color:var(--accent,#215ac5);cursor:pointer}
+.mntWhen {display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}
+.mntWhen time {font:600 12.5px/1.6 Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--ink,#192d48);white-space:normal;overflow-wrap:anywhere}
+.mntWho {min-width:0}
+.mntWho b {display:block;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.mntWho small {display:block;margin-top:1px;color:var(--muted,#536878);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.mntBody {display:flex;flex-direction:column;gap:5px;min-width:0;overflow-wrap:anywhere}
+.mntText {font-size:13.5px;line-height:1.65;color:var(--ink,#192d48);overflow-wrap:anywhere}
+.mntSub {margin:0;color:var(--muted,#536878);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
+.mntSub br + * {margin-top:2px}
+.mntChips {display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.mntChip {display:inline-block;padding:1px 7px;border-radius:99px;background:var(--tint,#edf3fc);color:var(--accent,#215ac5);font-size:12px;font-weight:600;line-height:1.75;overflow-wrap:anywhere}
+.mntTag {display:inline-block;padding:1px 7px;border-radius:99px;font-size:11.5px;font-weight:600;line-height:1.75;white-space:nowrap}
+.mntTag--care {background:var(--tint,#edf3fc);color:var(--accent,#215ac5)}
+.mntTag--swap {background:#edf2fb;color:#2d4f99}
+.mntTag--change {background:#f1f4f6;color:var(--muted,#536878)}
+
+/* ---------- current abnormal devices and handling history ---------- */
+.mntFault {display:flex;flex-direction:column;gap:5px;padding:13px 0;border-top:1px solid var(--line,#d9e2e7);min-width:0;font-size:13px;line-height:1.6}
+.mntFault:first-child {border-top:0;padding-top:4px}
+.mntFaultTop {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;min-width:0}
+.mntFaultTop > div {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
+.mntFaultTop b {font-size:15px;overflow-wrap:anywhere}
+.mntFaultTop small {color:var(--muted,#536878);font-size:12px;overflow-wrap:anywhere}
+#faults .module-links {margin-bottom:0}
+#faultList {margin-top:16px}
+.mntFaultTop a {overflow-wrap:anywhere;font-size:14px}
+.faultFact {display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-size:14px}
+.faultFact b {color:var(--amber)}
+.faultFact small {margin-left:8px;font-size:13px}
+.fieldTasks .row {border-top:1px solid #d7e2e5;padding-block:10px;overflow-wrap:anywhere}
+.fieldTasks .row:last-child {padding-bottom:0}
+.fieldTasks small {display:block}
+.fieldTasks h2 {font-size:18px;margin-bottom:10px}
+.mntFault .actions {gap:4px 14px;align-items:center}
+.mntFault .actions button {min-height:44px;font-size:14px}
+.mntHistory {list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column}
+.mntHist {display:grid;grid-template-columns:minmax(132px,auto) minmax(0,1fr);align-items:start;gap:5px 14px;padding:12px 0;border-top:1px solid var(--line,#d9e2e7);min-width:0;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.mntHist time {font:600 12.5px/1.65 Consolas,monospace;color:var(--muted,#536878);font-variant-numeric:tabular-nums;white-space:normal}
+.mntHist b {font-size:14px}
+.mntHist p {margin:4px 0 0;overflow-wrap:anywhere}
+.mntHist small {display:block;margin-top:2px;color:var(--muted,#536878);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+
+/* ---------- registration / handling drawer forms (#popup) ---------- */
+.mntForm .mntBox {margin:0 0 6px;padding:11px 13px;border:1px solid var(--line,#d9e2e7);border-radius:8px;background:var(--tint,#edf3fc);min-width:0}
+.mntForm .mntBox h3 {margin:2px 0 3px;font-size:18px;line-height:1.4;overflow-wrap:anywhere}
+.mntForm .mntMuted {color:var(--muted,#536878)}
+#popup .mntForm :is(input,select,textarea) {min-width:0}
+#popup .mntForm > label {display:block;margin-top:12px;padding:0;font-weight:600;line-height:1.5;cursor:auto}
+#popup .mntForm > label > span {display:block}
+#popup .mntForm .mntHint {display:block;margin:5px 0 0;color:var(--muted,#536878);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+#popup .mntForm .mntChoices {min-width:0;margin:0;padding:9px 12px 10px;border:1px solid var(--line,#d9e2e7);border-radius:8px;background:var(--paper,#fff)}
+#popup .mntForm .mntChoices legend {padding:0 4px;color:var(--ink,#192d48);font-size:13px;font-weight:700}
+#popup .mntForm .mntChoices .mntMuted {margin:0 0 4px;font-size:12px}
+.careItems {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#popup .mntForm .mntChoice {display:flex;align-items:center;gap:7px;min-height:46px;margin:0;padding:6px;border:1px solid var(--line,#d7e2e5);border-radius:5px;font-weight:500;font-size:14px;line-height:1.45;cursor:pointer;overflow-wrap:anywhere}
+#popup .mntForm .mntChoice:has(:checked) {background:var(--tint,#e5f3f2);border-color:var(--accent,#006e6c)}
+#popup .mntForm .mntChoice input[type="checkbox"] {display:inline-block;flex:none;width:18px;min-width:18px;height:18px;min-height:18px;margin:2px 0 0;padding:0;accent-color:var(--accent,#215ac5);cursor:pointer}
+#popup .mntForm .mntChoice > span {min-width:0;overflow-wrap:anywhere}
+#popup .mntForm .mntReq {display:block;margin-top:1px;color:var(--amber,#8d5100);font-size:12px;font-weight:600}
+#popup .mntForm .warn {min-height:0;margin:8px 0 0;color:var(--red,#ac2c23);font-size:13px;line-height:1.6}
+#popup .mntForm .warn:empty {display:none}
+#popup .mntForm .primary {margin-top:16px}
+
+@media(max-width:720px){
+  #work .panel, #faults .panel {padding:15px 14px}
+  #work, #faults {gap:12px}
+  .mntRow {grid-template-columns:24px minmax(0,1fr);gap:4px 8px;padding:11px 0}
+  .mntSelect {grid-column:1;grid-row:1;align-items:flex-start;margin-top:1px}
+  .mntWhen, .mntWho, .mntBody {grid-column:2}
+  .mntWhen {flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 8px}
+  .mntWho {display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 8px}
+  .mntWho small {margin-top:0}
+  .mntBody {gap:4px}
+  .mntFilterActions {flex:1 1 100%}
+  .mntFilterActions button {width:100%}
+}
+@media(max-width:600px){
+  .mntStats {gap:2px 16px}
+  .mntStats b {font-size:20px}
+  .mntField, .mntField--search {flex-basis:100%}
+  .mntField :is(input,select) {font-size:16px}
+  .mntExport .mntField {flex:1 1 100%;max-width:none}
+  .mntExport button {flex:1 1 auto;min-height:44px}
+  #workExportHint {flex-basis:100%}
+  .faultFact small {width:100%;margin-left:0}
+  .mntFault .row {gap:4px}
+  .mntFault .actions {width:100%;justify-content:space-between}
+  #popup:has(#careForm) {padding:14px;max-height:96dvh}
+  #popup .mntForm #careSubmit {position:sticky;bottom:0;box-shadow:0 5px 0 6px var(--paper,#fff)}
+  #popup .mntForm {padding-bottom:6px}
+  #popup .mntForm :is(input,textarea) {scroll-margin-bottom:70px}
+  .mntHist {grid-template-columns:minmax(0,1fr);gap:3px}
+  .mntHist time {white-space:normal}
+  .mntHead .actions button {width:100%;min-height:44px}
+  .mntHead .actions {flex:1 1 100%}
+}
+@media(max-width:380px){
+  #work .panel, #faults .panel {padding:12px 10px}
+  .mntStats {gap:2px 12px}
+  #popup .mntForm .mntChoices {padding:8px 9px}
+  .mntRow {gap:4px 6px}
+  .mntSelect input {width:20px;min-width:20px;height:20px;min-height:20px}
+}

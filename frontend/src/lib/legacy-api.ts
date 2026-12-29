@@ -3,7 +3,7 @@ import { useSession } from './store'
 
 export type LegacyIngestState = 'NORMALIZED' | 'DUPLICATE' | 'PENDING_DECODER' | 'FAILED'
 export type LegacyIngestEvent = { id?: string; kind: string; method?: string | null; params_json?: unknown; observed_at?: string | null }
-export type LegacyIngestMessage = { id: string; tenant_id: string; ingress: string; vendor_platform: string; vendor_device_id: string; device_id: string | null; payload_raw?: string | null; received_at: string; observed_at?: string | null; state: LegacyIngestState; failure_code: string | null; duplicate_count?: number; event_count?: number; events?: LegacyIngestEvent[] }
+export type LegacyIngestMessage = { id: string; tenant_id: string; ingress: string; vendor_platform: string; vendor_device_id: string; device_id: string | null; payload_raw?: string | null; received_at: string; applied_at?: string | null; observed_at?: string | null; state: LegacyIngestState; failure_code: string | null; duplicate_count?: number; event_count?: number; events?: LegacyIngestEvent[] }
 export type LegacyMessagePage = { items: LegacyIngestMessage[]; total: number; page: number; size: number }
 export type LegacyMessageDetail = { summary: LegacyIngestMessage; payload_raw: string | null; payload_redacted?: boolean; events: LegacyIngestEvent[] }
 export type LegacyReconcileDifference = { id: string; run_id: string; kind: string; legacy_id: string | null; new_id: string | null; detail: string; created_at: string }

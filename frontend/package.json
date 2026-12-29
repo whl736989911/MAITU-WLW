@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc -b && vite build",
+    "lint:requests": "node scripts/check-request-fields.mjs",
+    "build": "npm run lint:requests && tsc -b && vite build --emptyOutDir",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview --host 127.0.0.1"

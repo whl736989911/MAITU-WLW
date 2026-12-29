@@ -31,6 +31,9 @@ public class AuthorizedJsonConverter extends MappingJackson2HttpMessageConverter
         this.transaction.setName("authorized-json-output");
     }
 
+    /** Independent readers must revalidate their own grant at the same output fence as sessions. */
+    public record ToolResult(Object payload, Runnable authorizeOutput) {}
+
     @Override protected void writeInternal(Object body, Type type, HttpOutputMessage output) throws IOException {
         var attributes = RequestContextHolder.getRequestAttributes();
         if (!(attributes instanceof ServletRequestAttributes servlet)) {
@@ -41,6 +44,22 @@ public class AuthorizedJsonConverter extends MappingJackson2HttpMessageConverter
         String path = request.getRequestURI();
         if (!"GET".equals(request.getMethod()) || !path.startsWith("/api/") || path.equals("/api/health") || body instanceof ApiError.Body) {
             super.writeInternal(body, type, output);
+            return;
+        }
+        if (path.equals("/api/tools/query") && body instanceof ToolResult result) {
+            try {
+                transaction.executeWithoutResult(status -> {
+                    jdbc.queryForObject("SELECT id FROM security_management_lock WHERE id=1 FOR UPDATE", Integer.class);
+                    result.authorizeOutput().run();
+                    try {
+                        super.writeInternal(result.payload(), null, output);
+                    } catch (IOException failure) {
+                        throw new UncheckedIOException(failure);
+                    }
+                });
+            } catch (UncheckedIOException failure) {
+                throw failure.getCause();
+            }
             return;
         }
         var initial = security.identity(request);

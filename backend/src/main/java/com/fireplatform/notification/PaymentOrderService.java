@@ -34,10 +34,10 @@ public class PaymentOrderService {
     private record OrderRow(String id, String tenantId, String outTradeNo, String accountId, String channel, long quantity, long amountCents,
                             String status, String paymentState, String transactionId, Long paidAmountCents,
                             OffsetDateTime createdAt, OffsetDateTime expiresAt, Long merchantRevision,
-                            String merchantMchId, String merchantAppId, String closeState, String queryState) { }
+                            String merchantMchId, String merchantAppId, String closeState, String queryState, String rechargeKind) { }
 
     private static final String ORDER_COLUMNS = "id,tenant_id,out_trade_no,account_id,channel,quantity,amount_cents,status,payment_state,"
-        + "transaction_id,paid_amount_cents,created_at,expires_at,merchant_config_revision,merchant_mch_id,merchant_app_id,close_state,query_state";
+        + "transaction_id,paid_amount_cents,created_at,expires_at,merchant_config_revision,merchant_mch_id,merchant_app_id,close_state,query_state,recharge_kind";
 
     private final JdbcTemplate jdbc;
     private final ManagementGuard guard;
@@ -58,7 +58,7 @@ public class PaymentOrderService {
     /** Submit one locally created order to the provider exactly once, outside any open transaction. */
     public void initiate(String tenant, String orderId, String clientIp, String description) {
         var order = load(orderId, tenant);
-        if (order == null || !"PENDING".equals(order.status()) || !"CREATED".equals(order.paymentState())
+        if (order == null || "SIMULATED".equals(order.rechargeKind()) || !"PENDING".equals(order.status()) || !"CREATED".equals(order.paymentState())
             || order.outTradeNo() == null) return;
         var credentials = config.credentialsForSnapshot(order.merchantRevision(), order.merchantMchId(), order.merchantAppId());
         if (credentials == null) return;
@@ -96,6 +96,7 @@ public class PaymentOrderService {
         if (amount == null) return failure("INVALID_AMOUNT", "通知金额无效");
         var order = loadByOutTradeNo(outTradeNo);
         if (order == null) return failure("ORDER_UNKNOWN", "本地订单不存在");
+        if ("SIMULATED".equals(order.rechargeKind())) return failure("SIMULATED_ORDER", "模拟充值订单不适用微信支付回调");
         if (!client.verifySignature(params, config.verificationKeys(order.merchantRevision())))
             return failure("INVALID_SIGN", "通知签名未通过校验");
         if (order.merchantMchId() != null || order.merchantAppId() != null) {
@@ -112,11 +113,12 @@ public class PaymentOrderService {
     private CallbackResult applyCallbackPaid(String orderId, long amount, String transactionId) {
         var order = lock(orderId);
         if (order == null) return failure("ORDER_UNKNOWN", "本地订单不存在");
+        if ("SIMULATED".equals(order.rechargeKind())) return failure("SIMULATED_ORDER", "模拟充值订单不能由微信支付回调入账");
         if ("PAID".equals(order.status())) {
             if (transactionId.equals(order.transactionId()))
                 return new CallbackResult(true, "ALREADY_PAID", "订单已入账，重复通知已确认");
             if (order.transactionId() == null) {
-                jdbc.update("UPDATE notification_resource_orders SET transaction_id=?,paid_amount_cents=? WHERE id=? AND tenant_id=? AND transaction_id IS NULL",
+                jdbc.update("UPDATE notification_resource_orders SET transaction_id=?,paid_amount_cents=?,payment_state='PAID' WHERE id=? AND tenant_id=? AND transaction_id IS NULL",
                     transactionId, amount, order.id(), order.tenantId());
                 audit.record(null, order.tenantId(), "PAYMENT_WECHAT_TRANSACTION_LINKED", order.id(), "LINKED", transactionId);
                 return new CallbackResult(true, "LINKED_EXISTING_PAYMENT", "订单已由其他方式入账，本次仅补充微信交易号");
@@ -161,6 +163,8 @@ public class PaymentOrderService {
     }
 
     private ActionResult compensate(AuthService.Identity actor, OrderRow order, String request) {
+        if ("SIMULATED".equals(order.rechargeKind()))
+            return result(order, "query", "NOT_APPLICABLE", "模拟充值订单不涉及微信支付，无需查单");
         if (!"PENDING".equals(order.status()) && !"CANCELLED".equals(order.status()) && !"PAID".equals(order.status()))
             return result(order, "query", "NOT_APPLICABLE", "该订单状态不需要查单");
         var credentials = config.credentialsForSnapshot(order.merchantRevision(), order.merchantMchId(), order.merchantAppId());
@@ -177,6 +181,8 @@ public class PaymentOrderService {
     }
 
     private ActionResult closeOrder(AuthService.Identity actor, OrderRow order, String request) {
+        if ("SIMULATED".equals(order.rechargeKind()))
+            return result(order, "close", "NOT_APPLICABLE", "模拟充值订单不涉及微信支付，无需关单");
         if ("PAID".equals(order.status()))
             throw ApiError.conflict("ORDER_ALREADY_PAID", "订单已支付，不能关闭；如需核对请使用查单");
         if ("CANCELLED".equals(order.status()))
@@ -284,6 +290,7 @@ public class PaymentOrderService {
      * merchant identity, merchant order number and amount.
      */
     private boolean credit(OrderRow order, long amountCents, String transactionId, String source) {
+        if ("SIMULATED".equals(order.rechargeKind())) return false;
         if (amountCents != order.amountCents() || transactionId == null || transactionId.isBlank()) return false;
         var accountRows = jdbc.query("SELECT id FROM notification_resource_accounts WHERE id=? AND tenant_id=? FOR UPDATE",
             (rs, n) -> rs.getString(1), order.accountId(), order.tenantId());
@@ -302,9 +309,9 @@ public class PaymentOrderService {
         if (updated.isEmpty()) throw new IllegalStateException("notification resource account disappeared during credit");
         var balances = updated.getFirst();
         long balance = order.channel().equals("SMS") ? balances[0] - balances[1] : balances[2] - balances[3];
-        jdbc.update("INSERT INTO notification_resource_ledger(id,account_id,tenant_id,channel,kind,quantity,balance_after,source,reference,operator,created_at) VALUES (?,?,?,?,'RECHARGE',?,?,'QR',?,?,CURRENT_TIMESTAMP)",
+        jdbc.update("INSERT INTO notification_resource_ledger(id,account_id,tenant_id,channel,kind,quantity,balance_after,source,reference,operator,created_at,order_id) VALUES (?,?,?,?,'RECHARGE',?,?,'QR',?,?,CURRENT_TIMESTAMP,?)",
             UUID.randomUUID().toString(), accountId, order.tenantId(), order.channel(), order.quantity(), balance,
-            order.outTradeNo(), "WECHAT_QUERY".equals(source) ? "wechat-query" : "wechat-notify");
+            order.outTradeNo(), "WECHAT_QUERY".equals(source) ? "wechat-query" : "wechat-notify", order.id());
         String closeState = "CANCELLED".equals(order.status()) ? "PAID_AFTER_CLOSE" : null;
         jdbc.update("UPDATE notification_resource_orders SET status='PAID',payment_state='PAID',transaction_id=?,paid_amount_cents=?,paid_at=CURRENT_TIMESTAMP,close_state=? WHERE id=? AND tenant_id=?",
             transactionId, amountCents, closeState, order.id(), order.tenantId());
@@ -339,7 +346,7 @@ public class PaymentOrderService {
             rs.getString("transaction_id"), rs.getObject("paid_amount_cents", Long.class),
             rs.getObject("created_at", OffsetDateTime.class), rs.getObject("expires_at", OffsetDateTime.class),
             rs.getObject("merchant_config_revision", Long.class), rs.getString("merchant_mch_id"), rs.getString("merchant_app_id"),
-            rs.getString("close_state"), rs.getString("query_state"));
+            rs.getString("close_state"), rs.getString("query_state"), rs.getString("recharge_kind"));
     }
 
     private ActionResult result(OrderRow order, String action, String outcome, String message) {

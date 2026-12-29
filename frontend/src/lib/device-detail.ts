@@ -42,6 +42,7 @@ export function readDeviceAlarms(raw: string, deviceId: string, tenantId: string
   const data = alarmWorkbenchResponse(raw) as DeviceAlarms; data.device_id = deviceId
   data.total = integer(raw, 'total'); data.page = integer(raw, 'page', 1); data.size = integer(raw, 'size', 1)
   const metricsRaw = rawField(raw, 'metrics'); for (const key of ['alarm_total', 'unhandled', 'handled', 'unrecovered', 'recovered', 'true_fire'] as const) data.metrics[key] = integer(metricsRaw, key)
+  if (data.metrics.history_only !== undefined) data.metrics.history_only = integer(metricsRaw, 'history_only')
   const rows = jsonArrayItems(rawField(raw, 'items')); data.items.forEach((row, i) => { if (row.device_id !== deviceId || row.tenant_id !== tenantId) return bad(); row.revision = integer(rows[i], 'revision') })
   canonicalAlarmInstant(data.as_of); if (validateAlarmWorkbench(data, applied, page, size)) return bad(); return data
 }

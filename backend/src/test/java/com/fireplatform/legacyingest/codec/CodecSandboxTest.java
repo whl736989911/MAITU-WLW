@@ -17,23 +17,26 @@ import org.junit.jupiter.api.Test;
 
 class CodecSandboxTest {
     private static LegacyCodecRunner runner;
-    private static Path appendix;
+    private static Path decoders;
 
     @BeforeAll static void setup() {
         ObjectMapper mapper = new ObjectMapper();
         runner = new LegacyCodecRunner(mapper, System.getProperty("fire.codec.node", "node"), findScript(), Duration.ofSeconds(1));
-        appendix = findAppendix();
+        String appendix = System.getenv("LEGACY_APPENDIX");
+        decoders = appendix == null || appendix.isBlank()
+            ? Path.of("src/test/resources/legacy-codecs/decoders")
+            : Path.of(appendix).resolve("codecs");
     }
 
     @Test void decodesArchivedTbs110Heartbeat() throws Exception {
-        String source = Files.readString(appendix.resolve("codecs/334.js"));
+        String source = Files.readString(decoders.resolve("334.js"));
         CodecResult result = runner.run(source, "B2000000", Map.of());
         assertTrue(result.ok(), () -> String.valueOf(result.errorMessage()));
         assertEquals("thing.event.heartbeat", result.events().getFirst().method());
     }
 
     @Test void decodesArchivedJtyTcn1010Heartbeat() throws Exception {
-        String source = Files.readString(appendix.resolve("codecs/323.js"));
+        String source = Files.readString(decoders.resolve("323.js"));
         String payload = "{\"messageType\":\"dataReport\",\"serviceId\":2,\"payload\":{" +
             "\"battery_value\":55,\"terminal_type\":\"TBS-N101\",\"heartbeat_time\":\"30\",\"cell_ID\":\"01\"}}";
         CodecResult result = runner.run(source, HexFormat.of().formatHex(payload.getBytes(StandardCharsets.UTF_8)), Map.of());
@@ -62,15 +65,5 @@ class CodecSandboxTest {
             if (Files.isRegularFile(candidate)) return candidate;
         }
         return Path.of("scripts/codec-sandbox/run.mjs");
-    }
-
-    private static Path findAppendix() {
-        String configured = System.getenv("LEGACY_APPENDIX");
-        if (configured != null && Files.isDirectory(Path.of(configured))) return Path.of(configured);
-        for (String candidate : new String[]{"D:/烟感/_incoming/omp-docs/appendix", "/mnt/d/烟感/_incoming/omp-docs/appendix"}) {
-            Path path = Path.of(candidate);
-            if (Files.isDirectory(path)) return path;
-        }
-        throw new IllegalStateException("Legacy appendix not found; set LEGACY_APPENDIX");
     }
 }

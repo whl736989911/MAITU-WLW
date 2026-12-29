@@ -18,9 +18,7 @@ public class UnitManagementService {
         var replay=commands.replay(actor.user().id(),"unit-create",key,hash,null,IdentityQueries.Unit.class); if(replay!=null) return replay;
         String id=UUID.randomUUID().toString(); jdbc.update("INSERT INTO tenants(id,name,enabled,revision) VALUES (?,?,TRUE,0)",id,input.name());
         // Explicit contract exception: creation's new-unit grant does not revoke the creator or change its revision.
-        jdbc.update("INSERT INTO user_tenant_grants(user_id,tenant_id) VALUES (?,?)",actor.user().id(),id);
-        // The automatic creator grant carries an explicit ALL_TENANT scope (including future devices) in the same transaction.
-        jdbc.update("INSERT INTO user_device_scopes(user_id,tenant_id,mode,revision) VALUES (?,?,'ALL_TENANT',1)",actor.user().id(),id);
+        guard.grantNewUnit(actor.user().id(),id);
         var result=queries.unit(id); audit.record(actor.user().id(),id,"CREATE_UNIT",id,"SUCCESS",requestId); commands.save(actor.user().id(),"unit-create",key,hash,null,result); return result;
     }
     @Transactional public IdentityQueries.Unit update(AuthService.Identity actor,String id,String key,ManagementInputs.UpdateUnit input,String requestId) {

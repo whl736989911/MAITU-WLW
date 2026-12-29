@@ -16,7 +16,7 @@ public final class LegacyOwnershipBoundary {
         var boundary=rows.getFirst();
         if(events.isEmpty())return reject(boundary,observedAt);
         for(var event:events) {
-            var rejection=reject(boundary,event.observedAt()==null?observedAt:event.observedAt());
+            var rejection=reject(boundary,event.observedAt()==null && events.size()==1?observedAt:event.observedAt());
             if(rejection!=null)return rejection;
         }
         return null;

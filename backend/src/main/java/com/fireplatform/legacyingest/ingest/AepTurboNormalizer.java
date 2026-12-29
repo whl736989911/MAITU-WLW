@@ -25,10 +25,8 @@ public class AepTurboNormalizer implements LegacyIngressNormalizer {
             case "eventReport" -> "aep.eventReport";
             default -> "aep." + (type == null || type.isBlank() ? "unknown" : type);
         };
-        if ("eventReport".equals(type)) {
-            JsonNode eventContent = body.has("eventContent") ? body.get("eventContent") : payload.get("eventContent");
-            if (eventContent != null) params.put("eventContent", eventContent);
-        }
+        JsonNode eventContent = body.hasNonNull("eventContent") ? body.get("eventContent") : payload.get("eventContent");
+        if ("eventReport".equals(type) && eventContent != null) params.put("eventContent", eventContent);
         if (type != null) params.put("messageType", type);
         // AEP report bodies have no generic native mapping; retain them as pending until the bound pa_code handles them.
         boolean pending = true;
@@ -36,8 +34,21 @@ public class AepTurboNormalizer implements LegacyIngressNormalizer {
         if (observed == null) observed = NormalizerSupport.time(NormalizerSupport.text(body, "eventTime"));
         java.math.BigDecimal battery = NormalizerSupport.decimal(payload, "battery_value");
         if (battery == null) battery = NormalizerSupport.decimal(payload, "battery");
+        if (battery == null) battery = eventBattery(mapper, eventContent);
         String kind = NormalizerSupport.eventKind(type == null ? null : "thing.event." + type);
         var events = List.of(NormalizerSupport.event(mapper, kind, method, params, observed));
         return new Parsed(id, serial, null, observed, battery, kind, pending, events);
+    }
+
+    private static java.math.BigDecimal eventBattery(ObjectMapper mapper, JsonNode eventContent) {
+        if (eventContent == null || eventContent.isNull()) return null;
+        JsonNode content = eventContent;
+        if (content.isTextual()) {
+            try { content = mapper.readTree(content.textValue()); }
+            catch (Exception ignored) { return null; }
+        }
+        if (content == null || !content.isObject()) return null;
+        java.math.BigDecimal battery = NormalizerSupport.decimal(content, "battery_value");
+        return battery == null ? NormalizerSupport.decimal(content, "battery") : battery;
     }
 }

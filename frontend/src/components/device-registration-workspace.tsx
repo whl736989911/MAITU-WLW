@@ -10,6 +10,7 @@ import {
   type CreateRegistrationBody, type LegacyVendorDraft, type LegacyVendorFamily, type RegistrationDetail, type RegistrationMode,
 } from '@/lib/device-registrations'
 import { deviceServicesApi } from '@/lib/device-services'
+import { hikvisionRegistrationApi } from '@/lib/hikvision-config'
 import type { ProductVersion, ScopeUnit } from '@/lib/types'
 import { placePath } from '@/lib/place-tree'
 import { Button } from './ui/button'
@@ -65,6 +66,20 @@ export function RegistrationCreator({ defaultDriverKey, onCreated }: { defaultDr
   const [communicationType, setCommunicationType] = useState('')
   const [verificationCode, setVerificationCode] = useState('')
   const [vendorUnitId, setVendorUnitId] = useState('')
+  const hikOptions = useResource('registration-hikvision-options', signal => hikvisionRegistrationApi.options(undefined, signal), driverKey === 'HIKVISION_FIRECLOUD' && mode === 'NEW_VENDOR')
+  const hikModels = hikOptions.data?.models ?? []
+  const hikModel = hikModels.find(item => item.model === model) ?? hikOptions.data?.default_model ?? null
+  useEffect(() => {
+    const data = hikOptions.data
+    if (!data || driverKey !== 'HIKVISION_FIRECLOUD' || mode !== 'NEW_VENDOR') return
+    if (!vendorUnitId && data.vendor_unit_id) setVendorUnitId(data.vendor_unit_id)
+    if (!model) {
+      const fallback = data.default_model ?? (data.models.length === 1 ? data.models[0] : null)
+      if (fallback) { setModel(fallback.model); setDeviceType(String(fallback.device_type)); setCommunicationType(String(fallback.communication_type)) }
+    } else if (data.default_model && model !== data.default_model.model && !data.models.some(item => item.model === model)) {
+      setModel(data.default_model.model); setDeviceType(String(data.default_model.device_type)); setCommunicationType(String(data.default_model.communication_type))
+    }
+  }, [driverKey, hikOptions.data, mode, model, vendorUnitId])
   const [externalDeviceId, setExternalDeviceId] = useState('')
   const [legacy, setLegacy] = useState<LegacyVendorDraft | null>(() => emptyLegacyVendorDraft(defaultDriverKey ?? ''))
   const [location, setLocation] = useState('')
@@ -119,6 +134,12 @@ export function RegistrationCreator({ defaultDriverKey, onCreated }: { defaultDr
     }
     if (!tenantId) { action.setError(new Error('来源登记必须明确选择本地归属单位')); return }
     if (!placeId || !unit?.places.some(place => place.id === placeId)) { action.setError(new Error('来源登记必须选择所选单位中的真实位置')); return }
+    if (mode === 'NEW_VENDOR' && !family && driverKey === 'HIKVISION_FIRECLOUD') {
+      if (hikOptions.loading) { action.setError(new Error('正在读取海康登记选项，请稍候')); return }
+      if (hikOptions.error != null) { action.setError(new Error('海康登记选项未确认，请刷新后重试')); return }
+      if (!vendorUnitId.trim()) { action.setError(new Error('未配置统一海康云单位，不能发起云端新增')); return }
+      if (!hikModel) { action.setError(new Error('未配置可用的海康型号登记参数，不能发起云端新增')); return }
+    }
     if (mode === 'NEW_VENDOR' && !family && (!name.trim() || !model.trim() || !/^\d+$/.test(deviceType) || !/^\d+$/.test(communicationType) || !vendorUnitId.trim())) {
       action.setError(new Error('厂商新增必须填写名称、型号、数字设备类型、数字通信类型与厂商unitID；官方未定义省略unitID时的默认归属'))
       return
@@ -144,7 +165,9 @@ export function RegistrationCreator({ defaultDriverKey, onCreated }: { defaultDr
     if (mode === 'PRODUCT_MODEL' && versionId) body.product_version_id = versionId
     if (tenantId) body.tenant_id = tenantId
     if (placeId) body.place_id = placeId
-    void action.run((key, signal) => deviceRegistrationsApi.create(body, key, tenantId || undefined, signal).then(result => {
+    void action.run((key, signal) => (driverKey === 'HIKVISION_FIRECLOUD' && mode === 'NEW_VENDOR'
+      ? hikvisionRegistrationApi.create(body, key, tenantId, signal)
+      : deviceRegistrationsApi.create(body, key, tenantId || undefined, signal)).then(result => {
       onCreated(result)
       setSerial(''); setName(''); setModel(''); setDeviceType(''); setCommunicationType(''); setVerificationCode(''); setVendorUnitId(''); setLocation(''); setLatitude(''); setLongitude(''); setExternalDeviceId('')
       setLegacy(emptyLegacyVendorDraft(driverKey))
@@ -172,10 +195,20 @@ export function RegistrationCreator({ defaultDriverKey, onCreated }: { defaultDr
         {mode === 'MATCH_EXISTING' && family && <div className="field"><Label htmlFor="registration-ledger-id">旧平台台账ID(dId)</Label><Input id="registration-ledger-id" required maxLength={128} value={externalDeviceId} onChange={event => setExternalDeviceId(event.target.value)}/><p className="muted-note">必须与导入台账dId完全一致；TSF导入资产通常以 LEGACY-TSF-&lt;dId&gt; 形式存在，但仍以服务端精确匹配为准。</p></div>}
         {mode !== 'MATCH_EXISTING' && <div className="field"><Label htmlFor="registration-name">{mode === 'PRODUCT_MODEL' ? '本地设备名称' : family === 'LEGACY_TSF' ? '设备名称（厂商dName，1-20字符）' : '设备名称（厂商）'}</Label><Input id="registration-name" required maxLength={family === 'LEGACY_TSF' ? 20 : 200} value={name} onChange={event => setName(event.target.value)}/></div>}
         {mode === 'NEW_VENDOR' && !family && <>
-          <div className="field"><Label htmlFor="registration-model">设备型号（厂商）</Label><Input id="registration-model" required maxLength={100} value={model} onChange={event => setModel(event.target.value)} placeholder="例如 800235"/></div>
-          <div className="field"><Label htmlFor="registration-type">设备类型码</Label><Input id="registration-type" required inputMode="numeric" value={deviceType} onChange={event => setDeviceType(event.target.value)} placeholder="例如 600002"/></div>
-          <div className="field"><Label htmlFor="registration-comm">通信类型码</Label><Input id="registration-comm" required inputMode="numeric" value={communicationType} onChange={event => setCommunicationType(event.target.value)} placeholder="例如 900002"/></div>
-          <div className="field"><Label htmlFor="registration-unit">厂商unitID</Label><Input id="registration-unit" required maxLength={64} value={vendorUnitId} onChange={event => setVendorUnitId(event.target.value)}/><p className="muted-note">官方未说明省略unitID时的默认归属，必须由操作者明确提供。</p></div>
+          {driverKey === 'HIKVISION_FIRECLOUD' ? <>
+            {hikOptions.loading ? <Loading/> : hikOptions.error != null ? <ErrorNotice error={hikOptions.error} retry={hikOptions.refresh}/> : <>
+              {!vendorUnitId && <p className="notice" role="alert">未配置统一海康云单位，不能发起云端新增。</p>}
+              {!hikModel && <p className="notice" role="alert">未配置可用的海康型号登记参数，不能发起云端新增。</p>}
+              <div className="field"><Label htmlFor="registration-unit">海康云目标单位（统一配置）</Label><Input id="registration-unit" readOnly value={vendorUnitId || '未配置'}/><p className="muted-note">所有海康设备统一登记在该云端单位下，不按本地单位分别映射；自动带入，现场人员无需逐台填写。</p></div>
+              <div className="field"><Label htmlFor="registration-model">海康设备型号</Label><select id="registration-model" className="native-select" required value={hikModel?.id ?? ''} onChange={event => { const chosen = hikModels.find(item => item.id === event.target.value); if (chosen) { setModel(chosen.model); setDeviceType(String(chosen.device_type)); setCommunicationType(String(chosen.communication_type)) } }} disabled={!hikModels.length}>{!hikModels.length && <option value="">未配置可用型号</option>}{hikModels.map(item => <option key={item.id} value={item.id}>{item.model} · 设备类型 {item.device_type} · 通信方式 {item.communication_type}{item.is_default ? '（默认）' : ''}</option>)}</select><p className="muted-note">默认型号仅用于预填，确认前可改选；登记参数随型号带入。</p></div>
+              {hikModel && <p className="muted-note">当前登记参数：设备类型 {hikModel.device_type} · 通信方式 {hikModel.communication_type}{hikModel.access_mode != null ? ` · 接入方式 ${hikModel.access_mode}` : ''}{hikModel.producter_id != null ? ` · 厂商ID ${hikModel.producter_id}` : ''}{hikModel.product_model_id != null ? ` · 产品型号ID ${hikModel.product_model_id}` : ''}</p>}
+            </>}
+          </> : <>
+            <div className="field"><Label htmlFor="registration-model">设备型号（厂商）</Label><Input id="registration-model" required maxLength={100} value={model} onChange={event => setModel(event.target.value)} placeholder="例如 800235"/></div>
+            <div className="field"><Label htmlFor="registration-type">设备类型码</Label><Input id="registration-type" required inputMode="numeric" value={deviceType} onChange={event => setDeviceType(event.target.value)} placeholder="例如 600002"/></div>
+            <div className="field"><Label htmlFor="registration-comm">通信类型码</Label><Input id="registration-comm" required inputMode="numeric" value={communicationType} onChange={event => setCommunicationType(event.target.value)} placeholder="例如 900002"/></div>
+            <div className="field"><Label htmlFor="registration-unit">厂商unitID</Label><Input id="registration-unit" required maxLength={64} value={vendorUnitId} onChange={event => setVendorUnitId(event.target.value)}/><p className="muted-note">官方未说明省略unitID时的默认归属，必须由操作者明确提供。</p></div>
+          </>}
           <div className="field"><Label htmlFor="registration-code">验证码（可选，服务端加密保存）</Label><Input id="registration-code" type="password" autoComplete="off" maxLength={200} value={verificationCode} onChange={event => setVerificationCode(event.target.value)}/></div>
           <div className="field"><Label htmlFor="registration-location">厂商位置描述（可选）</Label><Input id="registration-location" maxLength={500} value={location} onChange={event => setLocation(event.target.value)}/></div>
           <div className="field"><Label>厂商经纬度（可选，成对）</Label><div className="inline-fields"><Input aria-label="纬度" inputMode="decimal" value={latitude} onChange={event => setLatitude(event.target.value)}/><Input aria-label="经度" inputMode="decimal" value={longitude} onChange={event => setLongitude(event.target.value)}/></div></div>

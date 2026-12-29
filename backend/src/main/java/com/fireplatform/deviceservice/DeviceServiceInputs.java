@@ -41,7 +41,13 @@ public final class DeviceServiceInputs {
         com.fasterxml.jackson.databind.JsonNode vendorPayload,
         @Size(max=64) String tenantId,
         @Size(max=64) String placeId,
-        @Size(max=64) String productVersionId) { }
+        @Size(max=64) String productVersionId,
+        @Size(max=64) String originalDeviceId,
+        @Min(0) Long expectedRevision,
+        Boolean intoMaintenance,
+        @Size(max=64) String pointId,
+        @Min(0) Long pointRevision,
+        Boolean confirmAdd) { }
 
     public record CommissionRegistration(
         @NotBlank @Size(max=64) String tenantId,
@@ -53,7 +59,20 @@ public final class DeviceServiceInputs {
         @Size(max=200) String deviceName,
         @Size(max=500) String address,
         @Size(max=80) String systemType,
-        @Size(max=80) String deviceCategory) { }
+        @Size(max=80) String deviceCategory,
+        @Size(max=64) String originalDeviceId,
+        @Min(0) Long expectedRevision,
+        Boolean intoMaintenance,
+        @Size(max=64) String pointId,
+        @Min(0) Long pointRevision,
+        Boolean confirmAdd) {
+        public CommissionRegistration(String tenantId, String placeId, String productVersionId,
+                                      String existingDeviceId, Long existingDeviceRevision, String acceptanceNote,
+                                      String deviceName, String address, String systemType, String deviceCategory) {
+            this(tenantId, placeId, productVersionId, existingDeviceId, existingDeviceRevision, acceptanceNote,
+                deviceName, address, systemType, deviceCategory, null, null, null, null, null, null);
+        }
+    }
 
     public record AbandonRegistration(@NotBlank @Size(max=1000) String reason) { }
 

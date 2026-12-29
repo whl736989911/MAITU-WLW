@@ -96,7 +96,7 @@ function Content({ writable, management, tenantIds, placeIds, initialized }: { w
   const selectedGroup = members.data?.group
   const title = editor?.kind === 'create' ? '创建分组' : editor?.kind === 'edit' ? '编辑分组' : editor?.kind === 'add' ? '加入设备' : '移出设备'
   return <section aria-label="设备分组" className="device-workbench" style={wrap}>
-    <PageHeading eyebrow="GROUP · 单位内组织" title="设备分组"><PageHelp title="设备分组操作边界">读取范围由左侧单位 / 位置树控制，分组是单位内的多对多组织。成员数不是在线数、授权数或历史次数。设备引用是读取时元数据；按设备ID维护关系，不修改设备revision、名称、地址、上报或报警。当前不支持删除、批量、树、导入导出、组授权或通知规则。</PageHelp><Button variant="outline" onClick={refresh}>刷新分组</Button>{writable && gate && <Button aria-label="创建分组" onClick={() => open({ kind: 'create', name: '', description: '' })}>创建分组</Button>}</PageHeading>
+    <PageHeading eyebrow="GROUP · 单位内组织" title="设备分组"><PageHelp title="设备分组操作边界">读取范围由单位与位置筛选控制，分组是单位内的多对多组织。成员数不是在线数、授权数或历史次数。设备引用是读取时元数据；按设备ID维护关系，不修改设备revision、名称、地址、上报或报警。当前不支持删除、批量、树、导入导出、组授权或通知规则。</PageHelp><Button variant="outline" onClick={refresh}>刷新分组</Button>{writable && gate && <Button aria-label="创建分组" onClick={() => open({ kind: 'create', name: '', description: '' })}>创建分组</Button>}</PageHeading>
     {writable && <p className="muted-note">创建分组时须在表单中明确选择写入目标单位；此目标不限制下方读取范围。</p>}
     {notice && <p role="status">{notice}</p>}{error != null && <ErrorNotice error={error}/>}
     {receipt && <section aria-label="分组提交快照" data-group-receipt-id={receipt.id} className="notice" style={wrap}><h2>提交快照（不代表当前版本）</h2><p>{receipt.id} · {receipt.name} · revision {receipt.revision} · 提交时成员 {receipt.member_count}</p><p style={{ whiteSpace: 'pre-wrap' }}>{receipt.description}</p><p>未patch列表或成员；请点击刷新分组。</p></section>}

@@ -39,7 +39,7 @@ class OfflineEventTaskTest {
         jdbc.execute("CREATE TABLE parameter_overrides(tenant_id VARCHAR(64),scope VARCHAR(16),scope_id VARCHAR(64),parameter_key VARCHAR(64),override_value BIGINT,revision BIGINT)");
         jdbc.execute("CREATE TABLE devices(id VARCHAR(64) PRIMARY KEY,tenant_id VARCHAR(64),place_id VARCHAR(64),last_message_at TIMESTAMP WITH TIME ZONE,is_simulated BOOLEAN DEFAULT FALSE,archived_at TIMESTAMP WITH TIME ZONE)");
         jdbc.execute("CREATE TABLE places(id VARCHAR(64) PRIMARY KEY,tenant_id VARCHAR(64),parent_place_id VARCHAR(64),archived_at TIMESTAMP WITH TIME ZONE)");
-        jdbc.execute("CREATE TABLE legacy_ingest_events(id VARCHAR(64) PRIMARY KEY,tenant_id VARCHAR(64),message_id VARCHAR(64),device_id VARCHAR(64),kind VARCHAR(16),method VARCHAR(64),params_json TEXT,observed_at TIMESTAMP WITH TIME ZONE,created_at TIMESTAMP WITH TIME ZONE,business_key VARCHAR(64),business_code VARCHAR(64))");
+        jdbc.execute("CREATE TABLE legacy_ingest_events(id VARCHAR(64) PRIMARY KEY,tenant_id VARCHAR(64),message_id VARCHAR(64),device_id VARCHAR(64),history_only BOOLEAN DEFAULT FALSE,kind VARCHAR(16),method VARCHAR(64),params_json TEXT,observed_at TIMESTAMP WITH TIME ZONE,created_at TIMESTAMP WITH TIME ZONE,business_key VARCHAR(64),business_code VARCHAR(64))");
         OffsetDateTime old=time.now().minusHours(2);
         jdbc.update("INSERT INTO devices(id,tenant_id,last_message_at) VALUES ('reported','tenant',?)",old);
         jdbc.update("INSERT INTO devices(id,tenant_id,last_message_at) VALUES ('unactivated','tenant',NULL)");
@@ -104,6 +104,32 @@ class OfflineEventTaskTest {
         assertThat(task.scan()).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE kind='OFFLINE'",Integer.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE device_id='global-only' AND kind='OFFLINE'",Integer.class)).isZero();
+    }
+    @Test void fireReportAfterSeventyHoursRestartsActivityAndDelaysTheOfflineRound() {
+        OffsetDateTime now=time.now();
+        jdbc.update("UPDATE numeric_settings SET setting_value=4320 WHERE setting_key='offline_threshold_minutes'");
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='reported'",now.minusHours(2));
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('heartbeat-70h','tenant','reported','HEARTBEAT','source.heartbeat','{}',?,?)",now.minusHours(72),now.minusHours(72));
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('fire-after-70h','tenant','reported','ALARM','thing.event.fire','{}',?,?)",now.minusHours(2),now.minusHours(2));
+        assertThat(task.scan()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE kind='OFFLINE'",Integer.class)).isZero();
+        OffsetDateTime staleFire=now.minusHours(73);
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='reported'",staleFire);
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('fire-stale','tenant','reported','ALARM','thing.event.fire','{}',?,?)",staleFire,staleFire);
+        assertThat(task.scan()).isEqualTo(1);
+        String params=jdbc.queryForObject("SELECT params_json FROM legacy_ingest_events WHERE kind='OFFLINE'",String.class);
+        assertThat(params).contains("\"thresholdMinutes\":4320");
+        assertThat(jsonTime(params,"lastMessageAt").toInstant()).isEqualTo(staleFire.toInstant());
+    }
+    @Test void futureActivityOrHeartbeatNeverCreatesAnOfflineEvent() {
+        OffsetDateTime now=time.now();
+        jdbc.update("UPDATE numeric_settings SET setting_value=4320 WHERE setting_key='offline_threshold_minutes'");
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='reported'",now.plusHours(1));
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('reported-heartbeat','tenant','reported','HEARTBEAT','source.heartbeat','{}',?,?)",now.minusHours(80),now.minusHours(80));
+        jdbc.update("INSERT INTO devices(id,tenant_id,last_message_at) VALUES ('future-heartbeat','tenant',?)",now.minusHours(80));
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('future-heartbeat-event','tenant','future-heartbeat','HEARTBEAT','source.heartbeat','{}',?,?)",now.plusHours(1),now);
+        assertThat(task.scan()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE kind='OFFLINE'",Integer.class)).isZero();
     }
     @Test void laterTimedActivityClosesAnOldOfflineAndAllowsASeparateStaleRound() {
         OffsetDateTime now=time.now();

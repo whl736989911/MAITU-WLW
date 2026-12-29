@@ -14,7 +14,9 @@ public class AlarmHistoryQueries {
     public AlarmHistoryQueries(JdbcTemplate jdbc,AlarmQueryService alarms,PageSizePolicy sizes,DeviceAccessScope scopes) { this.jdbc=jdbc; this.alarms=alarms; this.sizes=sizes;this.scopes=scopes; }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public AlarmTraceModels.History history(String actor,String tenant,String id,int page,Integer size,String viewer,boolean management) {
-        var current=alarms.alarm(actor,tenant,id); var p=Pagination.of(page,size,sizes.defaultPageSize());var scope=scopes.predicate(actor,"scope_alarm.tenant_id","scope_alarm.device_id");
+        boolean customer=!management;
+        var current=alarms.alarm(actor,tenant,id,customer); var p=Pagination.of(page,size,sizes.defaultPageSize());
+        var scope=com.fireplatform.shared.EventHistorySql.access(scopes,actor,"scope_alarm.tenant_id","scope_alarm.device_id","scope_alarm.place_id","scope_alarm.location_kind",customer);
         String visibility=" AND EXISTS(SELECT 1 FROM alarms scope_alarm WHERE scope_alarm.id=alarm_trace_entries.alarm_id AND scope_alarm.tenant_id=alarm_trace_entries.tenant_id"+scope.and()+")";
         var args=new java.util.ArrayList<Object>();args.add(tenant);args.add(id);args.addAll(scope.bindings());
         var all=jdbc.queryForObject("SELECT COUNT(*),MIN(revision_after),MAX(revision_after),MIN(CASE WHEN action='MIGRATION_BASELINE' THEN recorded_at ELSE NULL END),MIN(CASE WHEN action='MIGRATION_BASELINE' THEN revision_after ELSE NULL END),COALESCE(SUM(CASE WHEN action='MIGRATION_BASELINE' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN action='FIRE_CREATED' AND revision_after=0 THEN 1 ELSE 0 END),0) FROM alarm_trace_entries WHERE tenant_id=? AND alarm_id=?"+visibility,(rs,n)->new Aggregate(rs.getLong(1),rs.getObject(2,Long.class),rs.getObject(3,Long.class),rs.getObject(4,OffsetDateTime.class),rs.getObject(5,Long.class),rs.getLong(6),rs.getLong(7)),args.toArray());

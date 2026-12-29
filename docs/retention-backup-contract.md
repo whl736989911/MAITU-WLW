@@ -10,31 +10,23 @@
 
 ## 保留策略（V31）
 
-`retention_policies(tenant_id, kind, keep_days, enabled, updated_by, updated_at, revision)`，`kind ∈ {RAW_MESSAGES, DEVICE_COMMANDS, AUDIT_LOG}`。
-`retention_runs(id, tenant_id, kind, keep_days, cutoff_at, dry_run, scanned, deleted, actor_id, created_at)`。
+保留策略按单位和数据类别配置，试算与执行分别留痕。
 
 删除规则：
 
 | kind | 范围与保护 |
 |---|---|
-| `RAW_MESSAGES` | 删除 `received_at < cutoff` 的原文；先删其 `message_previews`；**存在处理任务或重解析任务的消息一律不删** |
+| `RAW_MESSAGES` | 仅清理接收时间早于截止点、来源时间有效且已有更晚有效心跳的已应用通用心跳原文及其预览。首报、处理和重解析任务引用、报警判定引用均保留。试算后新增预览须重新试算。清理后保留消息身份、摘要、去重依据和业务事实，不能再取原文、预览或重解析。不涉及旧镜像和海康。 |
 | `DEVICE_COMMANDS` | 仅删终态（`ACKED/REJECTED/TIMEOUT/UNCERTAIN`）且超期的命令与尝试；`PENDING/DISPATCHED` 永不删除 |
 | `AUDIT_LOG` | 删除 `occurred_at < cutoff` 的审计行 |
 
-API（管理端，`retention:read/write`）：
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/management/retention/policies` | 当前策略 |
-| POST | `/api/management/retention/policies` | `{kind, keep_days, enabled, actor_password}` |
-| POST | `/api/management/retention/purge` | `{kind, dry_run, actor_password}`，返回 `scanned/deleted` |
-| GET | `/api/management/retention/runs?limit=` | 运行历史 |
+管理端查询策略和运行历史可按授权范围筛选。写入须明确目标单位；清理先生成冻结预览，确认时绑定预览和当前策略版本。请求类型、权限和分页以 [RetentionController](../backend/src/main/java/com/fireplatform/governance/RetentionController.java) 为准。
 
 未配置 → 409 `RETENTION_NOT_CONFIGURED`；未启用 → 409 `RETENTION_DISABLED`；两种情况都不删除任何数据。
 
 ## 备份恢复演练
 
-`scripts/dev/backup-restore-drill.sh`：
+历史 H2 演练记录（旧脚本已退役，不是当前恢复步骤）：
 
 1. 启动 H2 实例并写入种子（设备/来源/消息）；
 2. 停止实例，复制 `*.mv.db` 作为备份，计算 SHA-256；

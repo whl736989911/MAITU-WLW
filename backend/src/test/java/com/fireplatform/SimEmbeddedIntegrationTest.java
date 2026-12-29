@@ -37,8 +37,71 @@ class SimEmbeddedIntegrationTest {
     @Autowired org.springframework.test.web.servlet.MockMvc mvc;@Autowired ObjectMapper json;@Autowired Bootstrap bootstrap;@Autowired JsonPointerParser parser;@Autowired AuthService auth;@Autowired SimEmbeddedQueries queries;@Autowired SimEmbeddedCommands commands;@Autowired SimEmbeddedInputs inputs;@Autowired DeviceGroupIntegrationTest.Observed observed;
     @MockitoSpyBean JdbcTemplate jdbc;@MockitoSpyBean AuditService audit;@MockitoSpyBean IdempotencyStore idem;@MockitoSpyBean DatabaseTime clock;
     SimEmbeddedInventoryFixture f;
+    @Autowired com.fireplatform.legacyingest.ingest.LegacyIngestService intake;
+
+    @Test void cat1FormRegistersOnlyTheTrustedReportAndPreservesLeadingDigitsAcrossReplays() throws Exception {
+        jdbc.update("INSERT INTO products(id,name,manufacturer,model,description,state) VALUES('p589','CAT1','fixture','cat1','test','ACTIVE')");
+        jdbc.update("INSERT INTO product_versions(id,product_id,version_number,status,revision,schema_json,capabilities_json,parser_tested,schema_format,legacy_product_id,created_at) VALUES('v589','p589',1,'DRAFT',0,'{}','{}',FALSE,'LEGACY_ATTR_JS_V1','589',CURRENT_TIMESTAMP)");
+        jdbc.update("UPDATE devices SET device_eui='cat1-589',product_version_id='v589',product_id='p589' WHERE id=?",DEVICE);
+        String card="89860000000000000001";
+        String raw=json.writeValueAsString(Map.of("deviceId","cat1-589","messageType","heartbeat","ts",1793568000000L,
+            "params",json.writeValueAsString(Map.of("ICCID",card,"battery",77))));
+        var received=intake.ingest("HTTP_FORM_TTL","formttl","heartbeat",raw);
+        assertThat(received.state()).isEqualTo("NORMALIZED");
+        intake.ingest("HTTP_FORM_TTL","formttl","heartbeat",raw);
+        var state=f.body(f.call(GET,PROFILE+"/iccid?device_id="+DEVICE,f.root(),"tenant-a",null,null).andExpect(status().isOk()));
+        assertThat(state.path("iccid").asText()).isEqualTo(card);
+        assertThat(state.path("source").asText()).isEqualTo("REPORTED");
+        assertThat(jdbc.queryForObject("SELECT message_id FROM device_iccid_changes",String.class)).isEqualTo(received.id());
+    }
     @BeforeEach void reset()throws Exception{f=new SimEmbeddedInventoryFixture(mvc,json,jdbc,bootstrap,parser,observed);f.reset();}
     @AfterEach void stop(){observed.stop();}
+
+    @Test void manualSupplementCannotOverwriteAndReportedChangeNeedsCurrentEvidence() throws Exception {
+        String path=PROFILE+"/iccid", unit="tenant-a", card="89860000000000000001", replacement="89860000000000000002";
+        var input=Map.of("device_id",DEVICE,"iccid",card,"expected_revision",0,"action","SUPPLEMENT");
+        var saved=f.body(f.call(POST,path,f.root(),unit,"manual-card",input).andExpect(status().isOk()));
+        assertThat(saved.path("source").asText()).isEqualTo("MANUAL");
+        assertThat(saved.path("observed_at").isNull()).isTrue();
+        f.call(POST,path,f.root(),unit,"manual-card",input).andExpect(status().isOk());
+        f.call(POST,path,f.root(),unit,"replace",input).andExpect(status().isConflict());
+        f.call(POST,path,f.root(),"tenant-b","foreign",input).andExpect(status().isNotFound());
+        var at=clock.now().plusSeconds(2);
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,DEVICE,replacement,at,"m1");
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,DEVICE,card,at.minusSeconds(1),"late");
+        String url=path+"?device_id="+DEVICE;
+        var pending=f.body(f.call(GET,url,f.root(),unit,null,null).andExpect(status().isOk()));
+        assertThat(pending.path("iccid").asText()).isEqualTo(card);
+        assertThat(pending.path("reported").asText()).isEqualTo(replacement);
+        var review=Map.of("device_id",DEVICE,"iccid",replacement,"expected_revision",pending.path("revision").asLong(),"action","ACCEPT");
+        var reader=f.actor("card-reader",List.of("device:read","sim-embedded:read"));
+        f.call(POST,path,reader,unit,"denied",review).andExpect(status().isForbidden());
+        f.call(POST,path,f.root(),unit,"review",review).andExpect(status().isOk());
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,DEVICE,card,at.minusSeconds(1),"older");
+        var current=f.body(f.call(GET,url,f.root(),unit,null,null).andExpect(status().isOk()));
+        assertThat(current.path("iccid").asText()).isEqualTo(replacement);
+        assertThat(current.path("source").asText()).isEqualTo("REPORTED");
+        assertThat(jdbc.queryForObject("SELECT message_id FROM device_iccid_changes WHERE action='ACCEPT'",String.class)).isEqualTo("m1");
+    }
+
+    @Test void reusedCardRequiresReviewOfBothDevicesAndCannotBounceBackOnReplay() throws Exception {
+        String path=PROFILE+"/iccid",unit="tenant-a",card="89860000000000000003";
+        var at=clock.now().minusHours(1);
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,DEVICE,card,at,"first");
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,OTHER,card,at.plusMinutes(1),"second");
+        var pending=f.body(f.call(GET,path+"?device_id="+OTHER,f.root(),unit,null,null).andExpect(status().isOk()));
+        assertThat(pending.path("iccid").isNull()).isTrue();
+        assertThat(pending.path("previous_device_id").asText()).isEqualTo(DEVICE);
+        var input=new LinkedHashMap<String,Object>(Map.of("device_id",OTHER,"iccid",card,"expected_revision",1,"action","ACCEPT"));
+        f.call(POST,path,f.root(),unit,"no-target",input).andExpect(status().isConflict());
+        input.put("previous_device_id",DEVICE);input.put("previous_revision",1);
+        f.call(POST,path,f.root(),unit,"both",input).andExpect(status().isOk());
+        com.fireplatform.shared.DeviceIccids.report(jdbc,unit,DEVICE,card,at.plusSeconds(30),"out-of-order");
+        var previous=f.body(f.call(GET,path+"?device_id="+DEVICE,f.root(),unit,null,null).andExpect(status().isOk()));
+        assertThat(previous.path("iccid").isNull()).isTrue();
+        assertThat(previous.path("reported").isNull()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT device_id FROM device_iccids WHERE iccid=?",String.class,card)).isEqualTo(OTHER);
+    }
     String facts(Set<String> skip)throws Exception{observed.stop();var all=new TreeMap<String,Object>();var tables=jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name",String.class);for(String table:tables)if(!skip.contains(table))all.put(table,jdbc.queryForList("SELECT * FROM "+table));return Digests.sha256(json.writeValueAsString(all));}
     @Test void virtualProfileHasExact15KeysAndNoPhysicalRowOrClockOrWrite()throws Exception{String before=facts(Set.of());clearInvocations(clock);var profile=f.profile(DEVICE);assertThat(profile.size()).isEqualTo(15);assertThat(profile.get("revision").longValue()).isZero();assertThat(profile.get("iccid").isNull()).isTrue();assertThat(profile.get("recorded_at").isNull()).isTrue();assertThat(profile.get("installation_form").asText()).isEqualTo("EMBEDDED");var page=f.profileHistory(DEVICE,"");assertThat(page.size()).isEqualTo(5);assertThat(page.get("total").longValue()).isZero();assertThat(page.get("pages").longValue()).isZero();assertThat(page.get("items").isEmpty()).isTrue();assertThat(f.count("sim_embedded_profiles")).isZero();verify(clock,never()).now();assertThat(facts(Set.of())).isEqualTo(before);}
     @Test void identicalNewManualRegistrationAlwaysIncrementsAndAppendsEightKeyHistory()throws Exception{clearInvocations(clock);var first=f.recordProfile(DEVICE,0,"first");var second=f.recordProfile(DEVICE,1,"again");assertThat(first.get("revision").longValue()).isEqualTo(1);assertThat(second.get("revision").longValue()).isEqualTo(2);assertThat(second.size()).isEqualTo(15);assertThat(second.has("changed")).isFalse();verify(clock,times(2)).now();var rows=f.profileHistory(DEVICE,"").get("items");assertThat(rows.size()).isEqualTo(2);assertThat(rows.get(0).size()).isEqualTo(8);assertThat(rows.at("/0/profile").size()).isEqualTo(15);assertThat(rows.at("/0/profile")).isEqualTo(second);assertThat(rows.at("/0/operation").asText()).isEqualTo("RECORD");assertThat(rows.toString()).doesNotContain("actor","username","NOT_A_HISTORICAL_NAME","changed");assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sim_embedded_profile_changes WHERE actor_user_id='bootstrap-admin'",Long.class)).isEqualTo(2);}

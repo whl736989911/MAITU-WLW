@@ -12,6 +12,8 @@ export interface HikvisionStatus {
   unassigned_events: number
   quarantined_events: number
   mapping_errors: number
+  received_events: number
+  last_received_at: string | null
   poll_interval_seconds: number
   streams: { kind: string; last_success_at: string | null; last_error: string | null; total: number }[]
 }

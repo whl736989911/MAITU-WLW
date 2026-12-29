@@ -28,7 +28,7 @@ class NotificationCapabilitiesReadinessTest {
         when(phones.contactStorageReady()).thenReturn(true);
         var provider = mock(NotificationProviderService.class);
         when(provider.status()).thenReturn(new NotificationProviderService.Status(requested, smsConfigured,
-            voiceConfigured, true, smsConfigured, voiceConfigured, false, null, 0));
+            voiceConfigured, true, smsConfigured, voiceConfigured, false, 0));
         var real = mock(RealNotificationService.class);
         when(real.stats()).thenReturn(new RealNotificationService.Stats(requested, 0, 0, null));
         var controller = new NotificationController(security, phones, mock(NotificationReads.class),

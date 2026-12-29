@@ -26,7 +26,8 @@ function BulkContent() {
   const metadata = useResource('bulk-transfer-capabilities', signal => dataTransferApi.capabilities(signal))
   const jobs = useResource(`bulk-transfer-jobs:${jobPage}`, signal => dataTransferApi.jobs(jobPage, signal), canReadJobs)
   const exports = useResource(`bulk-transfer-exports:${exportPage}`, signal => dataTransferApi.exports(exportPage, signal), canReadExports)
-  const available = metadata.data?.kinds ?? [], selected = available.find(item => item.kind === choice) ?? available[0]
+  const available = metadata.data?.kinds.filter(item => session.audience !== 'management' || item.kind !== 'WORK_ORDERS') ?? []
+  const selected = available.find(item => item.kind === choice) ?? available[0]
   const filters = selected && !globalExportKinds[selected.kind] ? { unit_ids: session.scopeTenantIds.join(','), place_ids: session.scopePlaceIds.join(',') } : undefined
   const running = jobs.data?.items.some(job => job.status === 'QUEUED' || job.status === 'RUNNING') ?? false
   useEffect(() => {
@@ -46,7 +47,7 @@ function BulkContent() {
     { title: '操作', key: 'details', width: 110, fixed: 'right', render: (_, job) => <Button variant="ghost" size="sm" onClick={() => setSelectedJob(job.id)}>逐行结果</Button> },
   ]
   const exportColumns: TableColumnsType<DataTransferExport> = [
-    { title: '数据类型', dataIndex: 'kind', width: 160, render: (value: DataTransferKind) => dataTransferLabels[value] },
+    { title: '数据类型', dataIndex: 'kind', width: 160, render: (value: DataTransferExport['kind']) => value === 'ANALYSIS_REPORT' ? '数据分析报告' : dataTransferLabels[value] },
     { title: '单位范围', dataIndex: 'tenant_id', width: 170, ellipsis: true, render: value => value ?? '创建时的授权与筛选范围' },
     { title: '格式', dataIndex: 'format', width: 75 },
     { title: '实际行数', dataIndex: 'row_count', width: 95, align: 'right' },

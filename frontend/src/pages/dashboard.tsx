@@ -1,120 +1,200 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, BellRing, Cable, CircleAlert, CircleCheck, Radio, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react'
-import { api } from '@/lib/api'
-import { getAlarmChanges } from '@/lib/alarm-changes'
+import { DeviceLookup } from '@/components/device-lookup'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowRight, BatteryLow, BellRing, Cable, ChevronRight, Clock3, Coins, Radio, Volume2, WifiOff, Wrench } from 'lucide-react'
+import { api, errorMessage } from '@/lib/api'
+import { alarmChangeTenant, getAlarmChanges } from '@/lib/alarm-changes'
 import { useResource } from '@/lib/use-resource'
 import { useSession } from '@/lib/store'
-import { reported } from '@/lib/format'
+import { dateTime, reported, statusLabel } from '@/lib/format'
 import { alarmTimeText } from '@/lib/alarm-time'
-import { allowedPage, type Alarm } from '@/lib/types'
-import { Card, CardContent } from '@/components/ui/card'
+import { allowedPage, type Alarm, type PageName } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { PageHelp } from '@/components/page-tools'
 import { AlarmReview } from '@/components/alarm-review'
+import { AssetAttention } from '@/components/asset-service'
+import { CoverageList } from '@/pages/notification-assurance'
 import { publishObjectChange, useObjectRevision } from '@/lib/object-events'
 import { Empty, ErrorNotice, Loading, PageHeading, RefreshButton } from '@/components/common'
+import './dashboard.css'
 
-type Stat = { label: string; value: ReactNode }
-function ServiceCard({ icon, title, description, stats, action, onOpen }: { icon: ReactNode; title: string; description: string; stats: Stat[]; action: string; onOpen: () => void }) {
-  return <div className="demo-service-card">
-    <div className="service-ic">{icon}</div>
-    <div className="service-body"><h3>{title}</h3><p>{description}</p><div className="service-stats">{stats.map(stat => <div key={stat.label}><b>{stat.value}</b><span>{stat.label}</span></div>)}</div></div>
-    <Button type="button" className="service-go" onClick={onOpen}>{action}<ArrowRight size={15}/></Button>
-  </div>
+const DeviceDetail = lazy(() => import('@/components/device-detail').then(module => ({ default: module.DeviceDetail })))
+
+function BaselineCheck() {
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function check() {
+    setBusy(true)
+    setNote('')
+    try {
+      const snapshot = await getAlarmChanges({})
+      setNote(`单位变更基线 ${dateTime(snapshot.as_of)} · 待处理 ${snapshot.pending_count}。仅检查基线，不代表已补齐历史报警。`)
+    } catch (error) { setNote(`检查失败：${errorMessage(error)}`) }
+    finally { setBusy(false) }
+  }
+  return <><Button variant="outline" disabled={busy} onClick={check}>{busy ? '检查中…' : '检查报警基线'}</Button>{note && <p role="status">{note}</p>}</>
+}
+
+function SoundTest() {
+  const [note, setNote] = useState('')
+  const [playing, setPlaying] = useState(false)
+  const active = useRef<AudioContext | null>(null)
+  useEffect(() => () => { void active.current?.close(); active.current = null }, [])
+  async function play() {
+    setPlaying(true)
+    setNote('')
+    try {
+      const ctx = new AudioContext()
+      active.current = ctx
+      await ctx.resume()
+      if (active.current !== ctx) return
+      const tone = ctx.createOscillator(), gain = ctx.createGain()
+      tone.connect(gain).connect(ctx.destination)
+      const now = ctx.currentTime
+      gain.gain.setValueAtTime(0, now)
+      gain.gain.linearRampToValueAtTime(0.08, now + 0.04)
+      gain.gain.linearRampToValueAtTime(0, now + 0.65)
+      tone.onended = () => {
+        if (active.current !== ctx) return
+        void ctx.close()
+        active.current = null
+        setPlaying(false)
+        setNote('测试音已结束。若未听到，请检查手机静音、音量和输出设备。')
+      }
+      tone.start(now)
+      tone.stop(now + 0.65)
+    } catch {
+      void active.current?.close()
+      active.current = null
+      setPlaying(false)
+      setNote('无法播放测试音，请检查浏览器声音权限。')
+    }
+  }
+  return <><Button variant="outline" disabled={playing} onClick={play}><Volume2/>{playing ? '播放中…' : '测试声音'}</Button>{note && <p role="status">{note}</p>}</>
+}
+
+function WorkPanel({ title, icon, action, children }: { title: string; icon: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return <section className="ops-panel ops-focus-panel" aria-label={title}>
+    <header><h2>{icon}{title}</h2>{action}</header>
+    {children}
+  </section>
+}
+
+function NotificationBalances({ tenantIds, placeIds, scopeKey, open }: { tenantIds: string[]; placeIds: string[]; scopeKey: string; open: () => void }) {
+  const accounts = useResource(`workbench-notification-balances:${scopeKey}`, signal => api.notificationResources(signal, tenantIds, placeIds))
+  const rows = accounts.data ?? []
+  return <>
+    <p className="muted-note">各账户独立列示。安装点实际可用次数取决于扣费顺序和补扣设置，请在通知保障中核对。</p>
+    {accounts.loading ? <Loading/> : accounts.error != null ? <ErrorNotice error={accounts.error} retry={accounts.refresh}/> : !rows.length ? <Empty title="当前范围无通知资源账户"/> : <div className="ops-balance-list">
+      {rows.map(account => {
+        return <button key={account.id} type="button" className="service-line ops-balance-line" onClick={open} aria-label={`查看 ${account.owner_name} 的通知余额与流水`}>
+          <strong>{account.owner_name}{!account.enabled && '（停用）'}</strong>
+          <span>{account.tenant_name ? `${account.tenant_name} · ` : ''}短信剩余 {account.sms_remaining} 条 · 语音剩余 {account.voice_remaining} 次</span>
+          <b>余额与流水 ›</b>
+        </button>
+      })}
+    </div>}
+  </>
 }
 
 export function Dashboard() {
-  const session = useSession(), { audience, permissions, navigate, scopeTenantIds, scopePlaceIds, scopeInitialized } = session
-  const management = audience === 'management', scopeKey = `${scopeInitialized}:${scopeTenantIds.join(',')}:${scopePlaceIds.join(',')}`
-  const summary = useResource(`summary:${scopeKey}`, signal => api.summary(signal, scopeTenantIds, scopePlaceIds), scopeInitialized)
-  const ops = useResource(`ops-overview:${scopeKey}`, signal => api.opsOverview(signal, scopeTenantIds, scopePlaceIds), scopeInitialized && management)
-  const alarms = useResource(`summary-alarms:${scopeKey}`, signal => api.alarms(1, 6, signal, scopeTenantIds, scopePlaceIds), scopeInitialized && permissions.includes('alarm:read'))
+  const { audience, permissions, navigate, scopeTenantIds, scopePlaceIds, scopeInitialized } = useSession()
+  const management = audience === 'management'
+  const empty = management && !scopeTenantIds.length && !scopePlaceIds.length
+  const enabled = scopeInitialized && !empty && permissions.includes('summary:read')
+  const scopeKey = JSON.stringify([scopeTenantIds, scopePlaceIds])
+  const can = (page: PageName) => allowedPage(page, audience, permissions)
+  const canAssets = management && can('devices')
+  const canCoverage = management && can('notification-contacts')
+  const canBalances = management && can('notification-resources')
+  const summary = useResource(`summary:${scopeKey}`, signal => api.summary(signal, scopeTenantIds, scopePlaceIds), enabled)
+  const ops = useResource('ops-overview', api.opsOverview, enabled && management)
+  const alarms = useResource(`summary-alarms:${scopeKey}`, signal => api.alarms(1, 6, signal, scopeTenantIds, scopePlaceIds), enabled && !management && can('alarms'))
   const [selected, setSelected] = useState<Alarm | null>(null)
-  const [catchUp, setCatchUp] = useState<{ pending: number; hasMore: boolean; asOf: string } | null>(null)
-  const [soundNote, setSoundNote] = useState(''), [catchNote, setCatchNote] = useState('')
-  const revisions = { events: useObjectRevision('events'), devices: useObjectRevision('devices'), organization: useObjectRevision('organization'), notifications: useObjectRevision('notifications') }
-  const previousRevisions = useRef(revisions)
+  const [deviceFile, setDeviceFile] = useState<{ id: string; tenantId: string } | null>(null)
+  const [workbenchRevision, setWorkbenchRevision] = useState(0)
+  const events = useObjectRevision('events'), devices = useObjectRevision('devices'), organization = useObjectRevision('organization')
+  const previous = useRef({ events, devices, organization })
   useEffect(() => {
-    const previous = previousRevisions.current
-    if (previous.events !== revisions.events) alarms.refresh()
-    if (previous.events !== revisions.events || previous.devices !== revisions.devices || previous.organization !== revisions.organization) summary.refresh()
-    if (previous.events !== revisions.events || previous.devices !== revisions.devices || previous.organization !== revisions.organization || previous.notifications !== revisions.notifications) ops.refresh()
-    previousRevisions.current = revisions
-  }, [revisions.events, revisions.devices, revisions.organization, revisions.notifications, alarms.refresh, summary.refresh, ops.refresh])
-  const data = summary.data, live = ops.data
-  async function runCatchUp() {
-    try { const changes = await getAlarmChanges({}); setCatchUp({ pending: Number(changes.pending_count), hasMore: changes.has_more, asOf: changes.as_of }) }
-    catch (error) { setCatchUp(null); setCatchNote('补拉失败：' + String(error instanceof Error ? error.message : error)) }
-  }
-  async function testSound() {
-    try {
-      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-      if (!Ctx) { setSoundNote('浏览器不支持音频输出：声音提醒不可用（已显示，不静默）'); return }
-      const ctx = new Ctx(); await ctx.resume(); const ok = ctx.state === 'running'; await ctx.close()
-      setSoundNote(ok ? '声音授权成功' : '声音授权被拒绝：提醒仅页面可见（不静默降级）')
-    } catch { setSoundNote('声音授权失败：提醒仅页面可见') }
-  }
-  const refresh = () => { summary.refresh(); ops.refresh(); alarms.refresh() }
-  const alarmItems = alarms.data?.items ?? []
-  return <>
-    <PageHeading eyebrow="OVERVIEW · 运行总览" title="运行总览" description="待处理报警、设备状态与接入积压。">
-      <PageHelp title="数据与处置边界" label="数据说明"><div className="form-stack"><p><CircleCheck size={15}/> 人工复核或处置不自动恢复设备物理状态。</p><p><WifiOff size={15}/> 离线不等于无火警；未上报不等于正常。</p><p><CircleAlert size={15}/> 通知仍受厂商、资源和屏蔽边界约束。</p></div></PageHelp>
-      <Button type="button" variant="outline" size="sm" onClick={() => void runCatchUp()}><RefreshCw size={14}/>立即补拉</Button>
-      <Button type="button" variant="outline" size="sm" onClick={() => void testSound()}><BellRing size={14}/>测试声音</Button>
-      <RefreshButton onClick={refresh}/>
+    const last = previous.current
+    if (last.events !== events || last.devices !== devices || last.organization !== organization) {
+      alarms.refresh(); summary.refresh(); ops.refresh(); setWorkbenchRevision(value => value + 1)
+      previous.current = { events, devices, organization }
+    }
+  }, [events, devices, organization, alarms.refresh, summary.refresh, ops.refresh])
+  const refresh = () => { summary.refresh(); ops.refresh(); alarms.refresh(); setWorkbenchRevision(value => value + 1) }
+  const data = summary.loading ? undefined : summary.data
+  const live = ops.data
+  const link = (target: PageName, label: string) => can(target) && <Button variant="link" onClick={() => navigate(target)}>{label}<ArrowRight size={15}/></Button>
+  const metrics = [
+    ['离线策略命中', data?.offline, WifiOff], ['低电量设备', data?.low_battery, BatteryLow],
+    ['未处理报警', data?.unhandled_alarms, BellRing], ['今日报警', data?.today_alarms, Clock3],
+  ] as const
+  if (deviceFile) return <Suspense fallback={<Loading/>}><DeviceDetail deviceId={deviceFile.id} tenantId={deviceFile.tenantId} close={() => setDeviceFile(null)}/></Suspense>
+  return <div className="ops-home">
+    <PageHeading eyebrow="运行监测" title="管理工作台" description={data && summary.loadedAt ? `当前筛选 · 设备摘要读取于 ${summary.loadedAt.toLocaleTimeString('zh-CN', { hour12: false })}` : undefined}>
+      <PageHelp title="数据与处置边界" label="数据说明"><p>当前筛选范围与全部授权范围分开展示，空范围不读取。设备待接入、到期和维护到期进入设备档案核对；通知缺失按单位规则和设备路径核对；余额按短信、语音分别计量。</p><p>平台观察报警并按权限保留复核入口，客户现场的报警处置由用户端用户主责。人工处置、通知受理和余额变化都不代表设备恢复或已送达。</p></PageHelp>
+      {enabled && <RefreshButton onClick={refresh}/>}
     </PageHeading>
-    {summary.error != null && <ErrorNotice error={summary.error} retry={summary.refresh}/>}
-    {ops.error != null && <ErrorNotice error={ops.error} retry={ops.refresh}/>}
-    <section className="dashboard-stat-strip" aria-label="当前风险摘要">
-      <div><span>未处理报警</span><strong>{summary.loading ? '…' : reported(live?.alarms.unhandled ?? data?.unhandled_alarms)}</strong></div>
-      <div><span>{management ? '当前火警' : '今日报警'}</span><strong>{summary.loading ? '…' : reported(management ? live?.alarms.fire : data?.today_alarms)}</strong></div>
-      <div><span>离线策略命中</span><strong>{reported(data?.offline)}</strong></div>
-      <div><span>低电量设备</span><strong>{reported(data?.low_battery)}</strong></div>
-      {management && <div><span>待处理接入任务</span><strong>{reported(live?.tasks.raw_message_pending)}</strong></div>}
-    </section>
-    <div className="demo-workbench">
-      <aside className="demo-side">
-        <Card><CardContent>
-          <div className="demo-side-head"><h3>最新报警</h3><Button variant="ghost" size="sm" onClick={() => navigate('alarms')}>全部<ArrowRight size={13}/></Button></div>
-          {!permissions.includes('alarm:read') ? <Empty title="无报警查看权限"/> : alarms.loading ? <Loading/> : alarms.error != null ? <ErrorNotice error={alarms.error} retry={alarms.refresh}/> : alarmItems.length ? <div className="demo-alarm-feed">{alarmItems.map(alarm => <button key={alarm.id} type="button" className="demo-alarm-item" onClick={() => setSelected(alarm)}><span className={`alarm-dot ${alarm.event_type === 'FIRE' ? 'red' : 'green'}`}/><span><strong>{alarm.event_type === 'FIRE' ? '火灾报警' : '事件'}</strong><small>{reported(alarm.device_name)} · {reported(alarm.address)}</small><em>{alarmTimeText(alarm)}</em></span></button>)}</div> : <Empty title="暂无报警记录"/>}
-        </CardContent></Card>
-        {(catchUp || catchNote || soundNote) && <Card><CardContent>
-          <div className="demo-side-head"><h3>补拉与提醒操作</h3><span className="muted">本浏览器 / 当前会话</span></div>
-          {catchUp && <p role="status" className="notice">补拉结果：待处理 {catchUp.pending} · 还有更多 {catchUp.hasMore ? '是' : '否'} · {catchUp.asOf}</p>}
-          {catchNote && <p role="status" className="notice">{catchNote}</p>}
-          {soundNote && <p role="status" className="notice">{soundNote}</p>}
-        </CardContent></Card>}
-      </aside>
-      <div className="demo-service-list">
-        {allowedPage('alarms', audience, permissions) && <ServiceCard icon={<BellRing size={22}/>} title="监控值守" description="查看报警与人工处置情况" action="进入报警中心" onOpen={() => navigate('alarms')} stats={[
-          { label: '未处理报警', value: summary.loading ? '…' : reported(live?.alarms.unhandled ?? data?.unhandled_alarms) },
-          ...(management ? [
-            { label: '当前火警', value: reported(live?.alarms.fire) },
-            { label: '最早待处理时间', value: live ? live.alarms.oldest_unhandled_at ? <small>{live.alarms.oldest_unhandled_at}（含时间来源未核验的历史记录）</small> : live.alarms.unhandled > 0 ? '来源发生时间未知' : '无待处理报警' : '未确认' },
-          ] : []),
-          { label: '今日报警', value: reported(data?.today_alarms) },
-        ]}/>}
-        <ServiceCard icon={<Radio size={22}/>} title="设备与资源" description="设备连接、物理状态与资源分布" action="进入设备监测" onOpen={() => navigate('devices')} stats={[
-          { label: '设备', value: reported(data?.device_total) },
-          { label: '在线', value: reported(data?.online) },
-          { label: '离线', value: reported(data?.offline) },
-          { label: '未激活', value: reported(data?.unactivated) },
-          { label: '上报超时，离线未确认', value: reported(data?.unknown_connectivity) },
-        ]}/>
-        {allowedPage('messages', audience, permissions) && <ServiceCard icon={<Cable size={22}/>} title="接入与消息" description="查看消息接收、解析及处理积压" action="进入消息追踪" onOpen={() => navigate('messages')} stats={[
-          { label: '启用来源', value: reported(live?.sources.enabled) },
-          { label: '待处理报文', value: reported(live?.tasks.raw_message_pending) },
-          { label: '重解析', value: reported(live?.tasks.reparse_pending) },
-          { label: '未发布变更', value: reported(live?.channel.pending) },
-        ]}/>}
-        {allowedPage('notification-deliveries', audience, permissions) && <ServiceCard icon={<ShieldCheck size={22}/>} title="通知与规则" description="查看短信与语音通知的真实受理情况" action="查看发送记录" onOpen={() => navigate('notification-deliveries')} stats={[
-          { label: '未处理报警', value: reported(live?.alarms.unhandled) },
-          { label: '低电量设备', value: reported(data?.low_battery) },
-          { label: '最近接收', value: live?.sources.last_received_at ? <small>{live.sources.last_received_at}</small> : '—' },
-        ]}/>}
+    {!scopeInitialized ? <Loading/> : empty ? <Empty title="当前范围未选择">请打开单位/位置筛选，选择现场范围；空范围不读取设备、报警、通知或余额数据。</Empty> : !enabled ? <Empty title="无概览读取权限"/> : <>
+      {canAssets && <DeviceLookup key={scopeKey} open={device => setDeviceFile({ id: device.id, tenantId: device.tenant_id! })}/>}
+      {summary.error != null && <ErrorNotice error={summary.error} retry={summary.refresh}/>}
+      <div className="ops-section-heading">
+        <div><h2>当前筛选范围</h2><p>设备、报警和通知均按左侧单位/位置筛选读取；点击条目进入对应对象。</p></div>
       </div>
-    </div>
-    <p className="muted-note">设备摘要最近读取：{summary.loadedAt?.toLocaleTimeString('zh-CN', { hour12: false }) ?? '尚未成功读取'}</p>
-    <AlarmReview alarm={selected} onClose={() => setSelected(null)} onReviewed={() => publishObjectChange('events')}/>
-  </>
+      <section className="dashboard-stat-strip" aria-label="当前风险摘要">
+        {metrics.map(([label, value, Icon]) => <div key={label}><span><Icon size={16}/>{label}</span><strong>{summary.loading ? '…' : value ?? '未知'}</strong></div>)}
+      </section>
+      {(canAssets || canCoverage || canBalances) && <div className="ops-focus-grid" key={`${scopeKey}:${workbenchRevision}`}>
+        {canAssets && <WorkPanel title="设备待接入、到期" icon={<Wrench size={18}/>} action={link('devices', '设备资产')}>
+          <AssetAttention inspect={(deviceId, tenantId) => setDeviceFile({ id: deviceId, tenantId })}/>
+        </WorkPanel>}
+        {canCoverage && <WorkPanel title="通知保障" icon={<BellRing size={18}/>}>
+          <CoverageList compact/>
+        </WorkPanel>}
+        {canBalances && <WorkPanel title="通知余额" icon={<Coins size={18}/>} action={link('notification-resources', '资源与流水')}>
+          <NotificationBalances tenantIds={scopeTenantIds} placeIds={scopePlaceIds} scopeKey={`${scopeKey}:${workbenchRevision}`} open={() => navigate('notification-resources')}/>
+        </WorkPanel>}
+      </div>}
+      <div className="ops-grid">
+        {management ? <section className="ops-panel">
+          <header><h2>报警跟踪</h2>{link('alarms', '查看报警')}</header>
+          <p className="muted-note">现场报警由用户端用户核查处置。需要排查漏报时，请核对设备上报和通知发送记录。</p>
+          {link('notification-deliveries', '通知发送记录')}
+        </section> : <section className="ops-panel">
+          <header><h2>最新报警</h2>{link('alarms', '全部报警')}</header>
+          {!can('alarms') ? <Empty title="无报警查看权限"/> : alarms.loading ? <Loading/> : alarms.error != null ? <ErrorNotice error={alarms.error} retry={alarms.refresh}/> : alarms.data?.items.length ? alarms.data.items.map(alarm =>
+            <button key={alarm.id} type="button" className="ops-event" onClick={() => setSelected(alarm)}>
+              <span><b data-type={alarm.event_type}>{statusLabel(alarm.event_type)}</b> · {statusLabel(alarm.response_state)}</span>
+              <strong>{reported(alarm.device_name)} · {reported(alarm.address)}</strong>
+              <small>{alarmTimeText(alarm)}</small><ChevronRight size={18}/>
+            </button>) : <Empty title="暂无报警记录"/>}
+        </section>}
+        <aside className="ops-stack">
+          <section className="ops-panel">
+            <header><h2><Radio size={18}/>设备概况</h2>{link('devices', '设备资产')}</header>
+            <dl><dt>设备总数</dt><dd>{data?.device_total ?? '未知'}</dd><dt>在线</dt><dd>{data?.online ?? '未知'}</dd><dt>未激活</dt><dd>{data?.unactivated ?? '未知'}</dd><dt>上报超时，离线未确认</dt><dd>{data?.unknown_connectivity ?? '未知'}</dd></dl>
+          </section>
+        </aside>
+      </div>
+      {management && <section className="ops-section ops-all-scope" aria-label="全部授权范围概览">
+        <div className="ops-section-heading">
+          <div><h2><Cable size={18}/>全部授权范围 · 运营异常</h2><p>不随单位和位置筛选变化；平台观察接入、任务和报警积压，不替代用户端处置。</p></div>
+          <div className="ops-link-row">{can('messages') ? link('messages', '消息追踪') : link('tasks', '历史处理记录')}</div>
+        </div>
+        <section className="ops-panel" aria-label="全部授权范围">
+          {ops.loading ? <Loading/> : ops.error != null ? <ErrorNotice error={ops.error} retry={ops.refresh}/> : !live ? <Empty title="运营摘要尚未确认"/> : <dl>
+            <dt>未处理报警</dt><dd>{live.alarms.unhandled}</dd><dt>其中仍为火警</dt><dd data-fire={live.alarms.fire > 0}>{live.alarms.fire}</dd>
+            {live.alarms.unhandled > 0 && <><dt>最早发生（含未核验历史时间）</dt><dd>{live.alarms.oldest_unhandled_at ? dateTime(live.alarms.oldest_unhandled_at) : '未知'}</dd></>}
+            <dt>待处理报文</dt><dd>{live.tasks.raw_message_pending}</dd><dt>待重解析</dt><dd>{live.tasks.reparse_pending}</dd><dt>未发布变更</dt><dd>{live.channel.pending}</dd>
+            <dt>启用来源</dt><dd>{live.sources.enabled}</dd><dt>最近接收</dt><dd>{dateTime(live.sources.last_received_at)}</dd>
+          </dl>}
+          {!ops.loading && ops.error == null && live && <p className="muted-note">{live.semantics}</p>}
+        </section>
+      </section>}
+      <div className="ops-tools">
+        <SoundTest/>{management && can('alarms') && (alarmChangeTenant() ? <BaselineCheck key={scopeKey}/> : <p>检查报警基线需仅选择一个单位，不选具体位置。</p>)}
+      </div>
+    </>}
+    {!management && <AlarmReview alarm={selected} onClose={() => setSelected(null)} onReviewed={() => publishObjectChange('events')}/>}
+  </div>
 }

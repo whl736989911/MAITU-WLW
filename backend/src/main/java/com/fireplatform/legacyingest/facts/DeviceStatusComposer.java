@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fireplatform.configuration.RuntimeConfig;
+import com.fireplatform.legacyingest.AnomalyCatalog;
 import com.fireplatform.legacyingest.FaultProjection;
 import com.fireplatform.shared.NotificationSuppressionSql;
 import java.util.ArrayList;
@@ -13,7 +14,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class DeviceStatusComposer {
-    public enum Code { OFFLINE, FIRE, DISABLED, SHIELDED, FAULT, ONLINE, UNACTIVATED }
+    public enum Code { OFFLINE, FIRE, DISABLED, SHIELDED, FAULT, ONLINE, UNACTIVATED, UNKNOWN }
     public record BusinessStatus(Code code,String label) { }
     public record Status(Code onlineStatus,Code customerStatus,List<BusinessStatus> businessStatuses) { }
     private final ObjectMapper json;
@@ -28,7 +29,7 @@ public class DeviceStatusComposer {
     public String columns() {
         return """
             , EXISTS(SELECT 1 FROM alarms a WHERE a.tenant_id=d.tenant_id AND a.device_id=d.id
-                     AND a.event_type='FIRE' AND a.response_state='UNHANDLED' AND a.is_simulated=FALSE) AS pending_alarm
+                     AND a.event_type='FIRE' AND a.response_state='UNHANDLED' AND a.group_head=TRUE AND a.history_only=FALSE AND a.is_simulated=FALSE) AS pending_alarm
             , EXISTS(SELECT 1 FROM device_suppressions s WHERE s.tenant_id=d.tenant_id AND s.kind='NOTIFICATION'
                      AND s.resource_kind='DEVICE' AND s.fire_confirmed=TRUE AND
             """+NotificationSuppressionSql.activeAt("s","pol_clock.evaluated_at")+"""
@@ -39,8 +40,8 @@ public class DeviceStatusComposer {
                 (CAST(e.params_json AS VARCHAR) ORDER BY e.observed_at DESC NULLS LAST,e.created_at DESC,e.id)
                  FROM legacy_ingest_events e
                  WHERE e.tenant_id=d.tenant_id AND e.device_id=d.id AND e.kind='FAULT'
-                   AND NOT EXISTS(SELECT 1 FROM duty_fault_handlings h
-                       WHERE h.tenant_id=e.tenant_id AND h.event_id=e.id AND h.handled=TRUE)) AS pending_faults
+                   AND NOT EXISTS(SELECT 1 FROM hikvision_fault_state hf
+                       WHERE hf.normalized_event_id=e.id AND hf.source_recovered=TRUE)) AS pending_faults
             """;
     }
 
@@ -53,7 +54,8 @@ public class DeviceStatusComposer {
             try {
                 for(var payload:json.readTree(faultPayloads)) {
                     JsonNode params=readFault(payload.textValue());
-                    faults.add(FaultProjection.describe(params).label());
+                    var description=FaultProjection.describe(params);
+                    faults.add(AnomalyCatalog.displayLabel(description.code(), description.label()));
                 }
             } catch(JsonProcessingException invalidProjection) {
                 throw new IllegalStateException("Invalid fault aggregate",invalidProjection);

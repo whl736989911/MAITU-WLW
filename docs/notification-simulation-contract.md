@@ -1,5 +1,7 @@
 # P7a 通知中心受控模拟闭环合同
 
+> 已退役的模拟业务历史合同，不是当前请求或操作说明。
+
 阶段说明：本页保留P7a手动入口的实施合同。后续[新模拟FIRE自动通知](<notification-automation-contract.md>)通过独立单位显式opt-in扩展同一通知域；下文“不自动监听/不自动排队”指P7a手动入口本身，不否认已单独批准的P7b1策略。原SafeRecord/Attempt/History及客户安全wire、每alarm唯一dispatch和手动队列行为保持不变；任何模拟均不代表真实送达。
 
 ## 0. 边界与消费者

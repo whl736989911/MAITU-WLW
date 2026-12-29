@@ -93,6 +93,13 @@ class LegacyQueryIntegrationTest {
     void readsDefaultToAllAuthorizedUnitsAndTreeSelectionsNarrowIncludingEmpty() throws Exception {
         insertMessage("scope-one", "t1", "d1", "NORMALIZED", 1);
         insertMessage("scope-two", "t2", "d3", "NORMALIZED", 2);
+        readMessages("t1","device_id","d2").andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        mvc.perform(get("/api/management/legacy-ingest/channels").header("Authorization","Bearer "+root)
+                .param("scope_selected","true").param("scope_tenant_ids","t1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].messages").value(1));
+        mvc.perform(get("/api/management/legacy-ingest/channels").header("Authorization","Bearer "+root)
+                .param("scope_selected","true").param("scope_tenant_ids","").param("scope_place_ids",""))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
         mvc.perform(get("/api/management/legacy-ingest/messages").header("Authorization", "Bearer " + root))
             .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2));
         mvc.perform(get("/api/management/legacy-ingest/messages").header("Authorization", "Bearer " + root)

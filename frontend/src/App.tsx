@@ -1,21 +1,28 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
-import { BellRing, Coins, Building2, ChevronDown, ChevronLeft, ChevronRight, Flame, LayoutDashboard, LogOut, Menu, Radio, Settings2, ShieldCheck, ShieldX, Unplug, UserRound, Users, ContactRound, Landmark, KeyRound, Boxes, Cable, MessagesSquare, MessageSquareText, ListTodo, ListTree, SlidersHorizontal, RefreshCw } from 'lucide-react'
+import { BellRing, ChevronDown, ChevronRight, Flame, LayoutDashboard, LogOut, Menu, Radio, Settings2, ShieldCheck, ShieldX, Unplug, UserRound, KeyRound, ListTodo, RefreshCw } from 'lucide-react'
+import { navigation, navGroups, managementSections, personalPages, customerGroups, customerShortcuts, sectionTitle } from '@/lib/navigation'
+import { ArrowDownUp } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, errorMessage } from '@/lib/api'
 import { brand } from '@/lib/brand'
 import { useSession } from '@/lib/store'
 import { useResource } from '@/lib/use-resource'
 import { allowedPage, type Health, type PageName } from '@/lib/types'
-import { AuthScreen } from '@/components/auth'
+import { AuthScreen, CustomerLoginScreen, FieldLoginScreen } from '@/components/auth'
+import { CustomerWorkspace } from '@/components/customer-workspace'
+import { portalAudience, portalPath } from '@/lib/portal-entry'
 import { Empty, ErrorNotice, Loading } from '@/components/common'
 import { ScopeTreePanel } from '@/components/scope-tree-panel'
-import { AuthorizedReadScope } from '@/components/authorized-read-scope'
+import { AuthorizedReadScope, scopedPages } from '@/components/authorized-read-scope'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { ConfigProvider, Dropdown } from 'antd'
+import { arrange, NavigationEditor, useNavigationPreferences, WorkspaceTabs } from '@/components/navigation-preferences'
 import { Input } from '@/components/ui/input'
 import { RenderFailureBoundary } from '@/components/render-failure-boundary'
+const FieldWorkspace = lazy(() => import('@/components/field-workspace').then(m => ({ default: m.FieldWorkspace })))
 const CustomerAlarmMonitor = lazy(() => import('@/components/customer-alarm-monitor').then(m => ({ default: m.CustomerAlarmMonitor })))
-const Dashboard = lazy(() => import('@/pages/dashboard').then(m => ({ default: m.Dashboard })))
+const CustomerOverviewPage = lazy(() => import('@/pages/customer-overview').then(m => ({ default: m.CustomerOverviewPage })))
 const DevicesPage = lazy(() => import('@/pages/devices').then(m => ({ default: m.DevicesPage })))
 const DutyWorkbenchPage = lazy(() => import('@/pages/duty-workbench').then(m => ({ default: m.DutyWorkbenchPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then(m => ({ default: m.SettingsPage })))
@@ -24,6 +31,7 @@ const PlacesPage = lazy(() => import('@/pages/places').then(m => ({ default: m.P
 const RelationsPage = lazy(() => import('@/pages/relations').then(m => ({ default: m.RelationsPage })))
 const UsersPage = lazy(() => import('@/pages/users').then(m => ({ default: m.UsersPage })))
 const RolesPage = lazy(() => import('@/pages/roles').then(m => ({ default: m.RolesPage })))
+const PermissionGuidePage = lazy(() => import('@/components/permission-guide').then(m => ({ default: m.PermissionGuidePage })))
 const ProductsPage = lazy(() => import('@/pages/products').then(m => ({ default: m.ProductsPage })))
 const SourcesPage = lazy(() => import('@/pages/sources').then(m => ({ default: m.SourcesPage })))
 const MessagesPage = lazy(() => import('@/pages/messages').then(m => ({ default: m.MessagesPage })))
@@ -37,7 +45,7 @@ const NotificationRechargeSettingsPage = lazy(() => import('@/pages/notification
 const NotificationRechargePage = lazy(() => import('@/pages/notification-recharge').then(m => ({ default: m.NotificationRechargePage })))
 const NotificationDeliveriesPage = lazy(() => import('@/pages/notification-deliveries').then(m => ({ default: m.NotificationDeliveriesPage })))
 const WallPage = lazy(() => import('@/pages/wall').then(m => ({ default: m.WallPage })))
-const DistributionPage = lazy(() => import('@/pages/distribution').then(m => ({ default: m.DistributionPage })))
+const AccountDirectory = lazy(() => import('@/pages/account-directory'))
 const AccountPage = lazy(() => import('@/pages/account').then(m => ({ default: m.AccountPage })))
 const BulkIoPage = lazy(() => import('@/pages/bulk-io').then(m => ({ default: m.BulkIoPage })))
 const ProfilesPage = lazy(() => import('@/pages/profiles').then(m => ({ default: m.ProfilesPage })))
@@ -58,6 +66,9 @@ const UnitSettingsPage = lazy(() => import('@/pages/unit-settings').then(m => ({
 const MyProfilePage = lazy(() => import('@/pages/my-profile').then(m => ({ default: m.MyProfilePage })))
 const CustomerNotificationSettings = lazy(() => import('@/components/customer-notification-settings').then(m => ({ default: m.CustomerNotificationSettings })))
 const MaintenanceWorkOrdersPage = lazy(() => import('@/pages/maintenance-work-orders').then(m => ({ default: m.MaintenanceWorkOrdersPage })))
+const MaintenanceRecords = lazy(() => import('@/pages/maintenance-records'))
+const AnalysisPage = lazy(() => import('@/pages/analysis'))
+const ToolAccessPage = lazy(() => import('@/pages/tool-access'))
 const FireArchivesPage = lazy(() => import('@/pages/fire-archives').then(m => ({ default: m.FireArchivesPage })))
 const PaymentSettingsPage = lazy(() => import('@/pages/payment-settings').then(m => ({ default: m.PaymentSettingsPage })))
 const AlarmSessionsPage = lazy(() => import('@/pages/alarm-sessions').then(m => ({ default: m.AlarmSessionsPage })))
@@ -68,104 +79,47 @@ const VideoControllersPage = lazy(() => import('@/pages/video-controllers').then
 const PlatformOperationsPage = lazy(() => import('@/pages/platform-operations').then(m => ({ default: m.PlatformOperationsPage })))
 const RuleFlowsPage = lazy(() => import('@/pages/rule-flows').then(m => ({ default: m.RuleFlowsPage })))
 const RetentionPage = lazy(() => import('@/pages/retention').then(m => ({ default: m.RetentionPage })))
-const navigation: { page: PageName; title: string; icon: typeof LayoutDashboard }[] = [
-  { page: 'summary', title: '运行总览', icon: LayoutDashboard },
-  { page: 'notification-provider', title: '通知通道', icon: MessageSquareText },
-  { page: 'notification-resources', title: '通知资源', icon: Coins },
-  { page: 'notification-recharge-settings', title: '客户充值设置', icon: Settings2 },
-  { page: 'notification-recharge', title: '通知充值', icon: Coins },
-  { page: 'devices', title: '设备资产', icon: Radio },
-  { page: 'device-services', title: '设备服务', icon: SlidersHorizontal },
-  { page: 'device-groups', title: '设备分组', icon: Boxes },
-  { page: 'profiles', title: '设备画像', icon: Radio },
-  { page: 'alarms', title: '当前报警事件', icon: BellRing },
-  { page: 'bulk-io', title: '导入与导出', icon: SlidersHorizontal },
-  { page: 'account', title: '消息', icon: MessagesSquare },
-  { page: 'distribution', title: '设备分布', icon: SlidersHorizontal },
-  { page: 'wall', title: '值守大屏', icon: SlidersHorizontal },
-  { page: 'notification-deliveries', title: '通知发送记录', icon: BellRing },
-  { page: 'notification-contacts', title: '通知联系人', icon: ContactRound },
-  { page: 'suppressions', title: '平台屏蔽配置', icon: ShieldX },
-  { page: 'users', title: '用户管理', icon: Users },
-  { page: 'units', title: '单位管理', icon: Landmark },
-  { page: 'places', title: '单位位置', icon: Building2 },
-  { page: 'relations', title: '单位关系', icon: Users },
-  { page: 'platform-users', title: '平台用户', icon: ContactRound },
-  { page: 'roles', title: '角色管理', icon: KeyRound },
-  { page: 'sources', title: '接入来源', icon: Cable },
-  { page: 'hikvision', title: '海康云接入', icon: Cable },
-  { page: 'legacy-ingest', title: '接入镜像', icon: Radio },
-  { page: 'messages', title: '消息追踪', icon: MessagesSquare },
-  { page: 'tasks', title: '任务处理', icon: ListTodo },
-  { page: 'products', title: '产品模板', icon: Boxes },
-  { page: 'parameters', title: '参数覆盖', icon: SlidersHorizontal },
-  { page: 'audit-records', title: '日志管理', icon: ListTodo },
-  { page: 'settings', title: '管理设置', icon: Settings2 },
-  { page: 'duty-overview', title: '值守概览', icon: LayoutDashboard },
-  { page: 'parameter-monitoring', title: '数据监测', icon: SlidersHorizontal },
-  { page: 'device-monitoring', title: '设备监控', icon: Radio },
-  { page: 'alarm-history', title: '报警历史', icon: BellRing },
-  { page: 'fault-history', title: '故障历史', icon: ShieldX },
-  { page: 'operations-overview', title: '运维概览', icon: LayoutDashboard },
-  { page: 'device-faults', title: '设备故障', icon: Unplug },
-  { page: 'resource-linkage', title: '资源联动配置', icon: Cable },
-  { page: 'alarm-base-config', title: '报警基础配置', icon: Settings2 },
-  { page: 'unit-settings', title: '本单位设置', icon: Settings2 },
-  { page: 'my-profile', title: '我的', icon: UserRound },
-  { page: 'maintenance-work-orders', title: '维保工单', icon: ListTodo },
-  { page: 'fire-archives', title: '消防档案', icon: Boxes },
-  { page: 'payment-settings', title: '支付与对账', icon: Coins },
-  { page: 'alarm-sessions', title: '报警归并', icon: BellRing },
-  { page: 'applications', title: '应用与数据输出', icon: Cable },
-  { page: 'topology', title: '网关与测点', icon: ListTree },
-  { page: 'video-controllers', title: '视频与控制器', icon: Boxes },
-  { page: 'releases-migrations', title: '发布与迁移证据', icon: ListTodo },
-  { page: 'rule-flows', title: '业务规则', icon: Cable },
-  { page: 'data-governance', title: '数据保留', icon: Boxes },
-]
-const navGroups: { id: string; label: string; icon: typeof LayoutDashboard; items: PageName[]; core: PageName[] }[] = [
-  { id: 'overview', label: '总览', icon: LayoutDashboard, core: ['summary'], items: ['summary', 'duty-overview', 'operations-overview', 'wall'] },
-  { id: 'assets', label: '设备与接入', icon: Radio, core: ['devices'], items: ['devices', 'device-services', 'device-monitoring', 'parameter-monitoring', 'device-groups', 'distribution', 'topology', 'video-controllers', 'profiles', 'products', 'sources', 'hikvision', 'legacy-ingest', 'applications'] },
-  { id: 'events', label: '事件与处置', icon: BellRing, core: ['alarms', 'device-faults'], items: ['alarms', 'device-faults', 'alarm-sessions', 'alarm-history', 'fault-history', 'maintenance-work-orders', 'fire-archives', 'notification-deliveries'] },
-  { id: 'organization', label: '组织与权限', icon: Users, core: ['units', 'places', 'users'], items: ['units', 'places', 'users', 'relations', 'roles', 'platform-users', 'unit-settings'] },
-  { id: 'notifications', label: '通知与费用', icon: BellRing, core: ['notification-resources', 'notification-contacts'], items: ['notification-resources', 'notification-contacts', 'notification-provider', 'notification-recharge-settings', 'payment-settings', 'suppressions', 'resource-linkage'] },
-  { id: 'system', label: '系统设置', icon: Settings2, core: ['settings'], items: ['settings', 'parameters', 'bulk-io', 'audit-records', 'data-governance', 'releases-migrations', 'alarm-base-config', 'rule-flows', 'notification-recharge', 'account', 'messages', 'tasks', 'my-profile'] },
-]
-const customerGroups: typeof navGroups = [
-  { id: 'home', label: '首页', icon: LayoutDashboard, core: ['summary'], items: ['summary', 'duty-overview', 'operations-overview'] },
-  { id: 'devices', label: '设备', icon: Radio, core: ['devices'], items: ['devices', 'device-services', 'device-monitoring', 'parameter-monitoring', 'device-groups', 'topology', 'video-controllers', 'legacy-ingest'] },
-  { id: 'alarms', label: '报警', icon: BellRing, core: ['alarms'], items: ['alarms', 'alarm-sessions', 'alarm-history', 'fault-history', 'device-faults'] },
-  { id: 'mine', label: '我的', icon: UserRound, core: ['my-profile'], items: ['my-profile', 'account', 'unit-settings', 'maintenance-work-orders', 'fire-archives', 'bulk-io', 'notification-recharge', 'users'] },
-]
-const customerTabs: { label: string; page: PageName; group: string; icon: typeof LayoutDashboard }[] = [
-  { label: '首页', page: 'summary', group: 'home', icon: LayoutDashboard },
-  { label: '设备', page: 'devices', group: 'devices', icon: Radio },
-  { label: '报警', page: 'alarms', group: 'alarms', icon: BellRing },
-  { label: '我的', page: 'my-profile', group: 'mine', icon: UserRound },
-]
+const fieldPages = [
+  ['summary', '总览', LayoutDashboard], ['devices', '查设备', Radio],
+  ['device-faults', '故障', Unplug], ['maintenance-records', '维护记录', ListTodo], ['alarms', '报警', BellRing],
+] as const
+
 export default function App() {
-  const user = useSession(s => s.user)
+  const [portal, setPortal] = useState(() => portalAudience(location.pathname))
+  const user = useSession(s => s.audience === portal ? s.user : null)
+  const sessionAudience = useSession(s => s.audience)
+  const hasSession = useSession(s => s.user !== null)
   const generation = useSession(s => s.generation)
   const health = useResource('public-health', signal => api.health(signal))
   const [changingPassword, setChangingPassword] = useState(false)
-  useEffect(() => { if (!user) setChangingPassword(false) }, [user])
-  if (!user || user.must_change_password || changingPassword) return <AuthScreen key={user?.id ?? 'anonymous'} health={health.data} healthError={health.error} selfChange={!!user && changingPassword} onCancel={() => setChangingPassword(false)}/>
+  const showAuth = !user || user.must_change_password || changingPassword
+
+  useEffect(() => {
+    const update = () => setPortal(portalAudience(location.pathname))
+    window.addEventListener('popstate', update)
+    return () => window.removeEventListener('popstate', update)
+  }, [])
+  useEffect(() => {
+    if (hasSession && sessionAudience !== portal) useSession.getState().clear()
+    if (!user) setChangingPassword(false)
+    const nextPath = portalPath(portal, showAuth)
+    if (location.pathname !== nextPath) history.replaceState(history.state, '', nextPath)
+    document.title = `${portal === 'customer' ? '智慧消防平台 · 用户端' : portal === 'field' ? '智慧消防平台 · 现场维护' : `${brand.fullName} · 管理端`}${showAuth ? '登录' : ''}`
+  }, [hasSession, portal, sessionAudience, showAuth, user])
+
+  if (showAuth) {
+    const Screen = portal === 'customer' ? CustomerLoginScreen : portal === 'field' ? FieldLoginScreen : AuthScreen
+    return <Screen key={`${portal}:${user?.id ?? 'anonymous'}`} health={health.data} healthError={health.error} selfChange={!!user && changingPassword} onCancel={() => setChangingPassword(false)}/>
+  }
   return <Workspace key={generation} health={health.data} healthError={health.error} onSelfPasswordChange={() => setChangingPassword(true)}/>
 }
 function Workspace({ health, healthError, onSelfPasswordChange }: { health?: Health; healthError?: unknown; onSelfPasswordChange: () => void }) {
   const { user, audience, permissions, page, navigate, generation } = useSession()
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [scopeCollapsed, setScopeCollapsed] = useState(() => window.matchMedia('(max-width: 960px)').matches)
-  useEffect(() => {
-    const narrowScreen = window.matchMedia('(max-width: 960px)')
-    const change = (event: MediaQueryListEvent) => setScopeCollapsed(event.matches)
-    narrowScreen.addEventListener('change', change)
-    return () => narrowScreen.removeEventListener('change', change)
-  }, [])
+  const preferences = useNavigationPreferences(audience === 'management')
+  const [expanded, setExpanded] = useState(false)
   const groups = audience === 'customer' ? customerGroups : navGroups
-  const groupFor = (target: PageName) => groups.find(group => group.items.includes(target))?.id ?? groups[0].id
   const [pageSearch, setPageSearch] = useState('')
-  const [openGroup, setOpenGroup] = useState<string | null>(() => groups.find(group => group.items.includes(page) && !group.core.includes(page))?.id ?? null)
   const [sessionCheck, setSessionCheck] = useState('')
   const revalidate = useCallback(async (manual = false) => {
     const before = useSession.getState(), token = before.token, authGeneration = before.authGeneration
@@ -185,67 +139,46 @@ function Workspace({ health, healthError, onSelfPasswordChange }: { health?: Hea
   const pageAllowed = useCallback((item: PageName) => allowedPage(item, audience, permissions) && !(item === 'roles' && user?.user_type !== 'PLATFORM'), [audience, permissions, user?.user_type])
   useEffect(() => {
     if (pageAllowed(page)) return
-    const fallback = groups.flatMap(group => [...group.core, ...group.items]).find(pageAllowed)
+    const fallback = groups.flatMap(group => group.items).find(pageAllowed) ?? personalPages.items.find(pageAllowed)
     if (fallback) navigate(fallback)
   }, [pageAllowed, page, groups, navigate])
   const canPage = pageAllowed(page)
-  const homeTarget = pageAllowed('summary') ? 'summary' : groups.flatMap(group => [...group.core, ...group.items]).find(pageAllowed)
-  const searchResults = pageSearch.trim()
-    ? navigation.filter(item => pageAllowed(item.page) && groups.some(group => group.items.includes(item.page)) && item.title.toLocaleLowerCase().includes(pageSearch.trim().toLocaleLowerCase()))
-    : []
-  const pageTitle = navigation.find(item => item.page === page)?.title
+  // Load the module alongside the scope tree without a second Suspense fallback after authorization.
+  const dashboard = useResource('management-dashboard-module', () => import('@/pages/dashboard'),
+    canPage && audience === 'management' && page === 'summary')
+  const homeTarget = pageAllowed('summary') ? 'summary' : groups.flatMap(group => group.items).find(pageAllowed) ?? 'my-profile'
+  const sections = audience === 'management' ? managementSections(pageAllowed) : []
+  const active = sections.find(group => group.views.some(view => view.pages.includes(page)))
+  const current = active?.views.find(view => view.pages.includes(page))
+  const viewTitle = (id: PageName) => sections.find(group => group.items.includes(id))?.views.find(view => view.pages[0] === id)?.title ?? sectionTitle(id)
+  const query = pageSearch.trim().toLowerCase()
+  const searchResults = query ? [...navGroups, personalPages].flatMap(group => group.items.filter(target =>
+    pageAllowed(target) && [group.label, sectionTitle(target), viewTitle(target), navigation.find(item => item.page === target)?.title].some(label => label?.toLowerCase().includes(query))
+  ).map(target => ({ target, group: group.label }))) : []
   function choosePage(target: PageName) {
     navigate(target)
-    setOpenGroup(groups.find(group => group.items.includes(target) && !group.core.includes(target))?.id ?? null)
+    window.scrollTo(0, 0)
     setPageSearch('')
     setMobileOpen(false)
   }
   const homeLink = (className: string, compact = false) => <a className={className} href="/" aria-label={`${brand.fullName}首页`} onClick={event => { event.preventDefault(); if (homeTarget) choosePage(homeTarget) }}><span className="brand-icon"><Flame size={compact ? 20 : 24}/></span>{compact ? <span><strong>{brand.name}</strong><small>{audience === 'management' ? '管理平台' : '用户平台'}</small></span> : <span>{brand.name}<small>{brand.description}</small></span>}</a>
-  const nav = <>{homeLink('brand')}<div className="sidebar-audience"><ShieldCheck size={13}/>{audience === 'management' ? '管理工作空间' : '客户工作空间'}</div><div className="nav-page-search"><label>搜索页面<Input type="search" aria-label="搜索页面名称" value={pageSearch} onChange={event => setPageSearch(event.target.value)} placeholder="输入页面名称" autoComplete="off"/></label>{pageSearch && <button type="button" className="nav-search-clear" onClick={() => setPageSearch('')}>清除</button>}{pageSearch && (searchResults.length ? <div className="nav-search-results" aria-label="搜索结果">{searchResults.map(item => <button type="button" key={item.page} className={`nav-item ${page === item.page ? 'active' : ''}`} onClick={() => choosePage(item.page)}>{item.title}<small>{groups.find(group => group.items.includes(item.page))?.label}</small></button>)}</div> : <p className="nav-search-empty" role="status">没有匹配的可访问页面</p>)}</div><nav aria-label="主导航">{groups.map(group => {
-    const items = group.items.filter(pageAllowed)
-    if (!items.length) return null
-    const coreItems = group.core.filter(pageAllowed)
-    const secondaryItems = items.filter(item => !group.core.includes(item))
-    const GroupIcon = group.icon
-    const isOpen = openGroup === group.id
-    const isActive = group.items.includes(page)
-    return <div className="nav-group-wrap" key={group.id}>
-      {secondaryItems.length ? <button type="button" className={`nav-group ${isActive ? 'active' : ''} ${isOpen ? 'open' : ''}`} onClick={() => setOpenGroup(previous => previous === group.id ? null : group.id)} aria-expanded={isOpen}><GroupIcon size={18}/><span>{group.label}</span><ChevronDown size={14} className="nav-chevron"/></button> : <div className="nav-group"><GroupIcon size={18}/><span>{group.label}</span></div>}
-      <div className="nav-core">{coreItems.map(item => { const definition = navigation.find(entry => entry.page === item); if (!definition) return null; return <button key={item} className={`nav-item ${page === item ? 'active' : ''}`} onClick={() => choosePage(item)} aria-current={page === item ? 'page' : undefined}><span>{definition.title}</span>{page === item && <span className="nav-active-dot"/>}</button> })}</div>
-      {secondaryItems.length > 0 && isOpen && <div className="nav-sub">{secondaryItems.map(item => { const definition = navigation.find(entry => entry.page === item); if (!definition) return null; return <button key={item} className={`nav-item ${page === item ? 'active' : ''}`} onClick={() => choosePage(item)} aria-current={page === item ? 'page' : undefined}><span>{definition.title}</span>{page === item && <span className="nav-active-dot"/>}</button> })}</div>}
-    </div>
-  })}</nav><div className="sidebar-bottom"><div className="sidebar-version"><span className="status-dot"/>自托管部署</div></div></>
   async function logout() {
-    try { await api.logout(); useSession.getState().clear('您已安全退出。') }
-    catch (error) { useSession.getState().clear(`本地凭证已清除，服务端退出未确认：${errorMessage(error)}`) }
+    const started = useSession.getState()
+    let notice = '您已安全退出。'
+    try { await api.logout() } catch (error) { notice = `本地凭证已清除，服务端退出未确认：${errorMessage(error)}` }
+    if (useSession.getState().authGeneration === started.authGeneration) useSession.getState().clear(notice)
   }
-  return <div className={`app-shell${audience === 'customer' ? ' customer-shell' : scopeCollapsed ? ' scope-rail-collapsed' : ' scope-rail-expanded'}`}>
-    <aside className="sidebar desktop-sidebar">{nav}</aside>
-    {audience === 'management' && <>
-      {!scopeCollapsed && <button type="button" className="scope-rail-backdrop" aria-label="关闭单位/位置筛选栏" onClick={() => setScopeCollapsed(true)}/>}
-      <aside className="scope-rail" aria-label="单位/位置筛选">
-        <Button type="button" variant="ghost" className="scope-rail-toggle" aria-label={scopeCollapsed ? '展开单位/位置筛选栏' : '收起单位/位置筛选栏'} aria-expanded={!scopeCollapsed} aria-controls="workspace-scope-tree" title={scopeCollapsed ? '展开单位/位置筛选栏' : '收起单位/位置筛选栏'} onClick={() => setScopeCollapsed(current => !current)}>
-          {scopeCollapsed ? <ChevronRight size={16}/> : <><span>单位/位置筛选</span><ChevronLeft size={16}/></>}
-        </Button>
-        {scopeCollapsed && <span className="scope-rail-caption" aria-hidden="true">单位/位置</span>}
-        <div id="workspace-scope-tree" className="scope-rail-body" hidden={scopeCollapsed}><ScopeTreePanel/></div>
-      </aside>
-    </>}
-    <div className="main-shell"><header className="topbar">
-      <div className="topbar-left">
-        {homeLink('topbar-brand', true)}
-        <Sheet open={mobileOpen} onOpenChange={open => { setMobileOpen(open); if (open) setScopeCollapsed(true) }}><SheetTrigger asChild><Button variant="ghost" size="icon" className="mobile-nav-trigger" aria-label="打开导航"><Menu/></Button></SheetTrigger><SheetContent side="left" className="mobile-sidebar"><SheetHeader className="sr-only"><SheetTitle>平台导航</SheetTitle><SheetDescription>选择工作空间页面</SheetDescription></SheetHeader>{nav}</SheetContent></Sheet>
-        {audience === 'management' && <Button type="button" variant="ghost" size="icon" className="mobile-scope-trigger" aria-label={scopeCollapsed ? '打开单位/位置筛选' : '收起单位/位置筛选'} aria-expanded={!scopeCollapsed} aria-controls="workspace-scope-tree" onClick={() => setScopeCollapsed(current => !current)}><ListTree size={18}/></Button>}
-        <div className="breadcrumb">{audience === 'management' ? '管理工作空间' : '用户工作空间'}<ChevronRight size={14}/><span>{pageTitle}</span></div>
-      </div>
-      <div className="topbar-right"><Button type="button" variant="ghost" size="icon-sm" onClick={() => void revalidate(true)} aria-label="重新核验当前会话" title="重新核验当前会话。服务端逐请求校验；离线已显示内容无法由浏览器撤回。"><RefreshCw size={16}/></Button><span className="header-divider"/><div className="user-avatar"><UserRound size={18}/></div><div className="user-info"><strong>{user?.name || user?.username}</strong><small>{audience === 'management' ? '平台账户' : '客户账户'}</small></div><Button variant="ghost" size="icon-sm" onClick={onSelfPasswordChange} aria-label="修改自己的密码" title="修改自己的密码"><KeyRound size={17}/></Button><Button variant="ghost" size="icon-sm" onClick={() => void logout()} aria-label="退出登录" title="退出登录"><LogOut size={17}/></Button></div>
-    </header>
-    {sessionCheck && <div className="session-revalidation"><span role="status">{sessionCheck}</span><Button type="button" variant="ghost" size="sm" onClick={() => setSessionCheck('')} aria-label="关闭会话核验提示">知道了</Button></div>}
-    {audience === 'customer' && <Suspense fallback={null}><CustomerAlarmMonitor/></Suspense>}
-    <main id="main-content" className="content">{healthError != null && <ErrorNotice error={healthError}/>}
+  const sessionNotice = sessionCheck && <div className="session-revalidation"><span role="status">{sessionCheck}</span><Button type="button" variant="ghost" size="sm" onClick={() => setSessionCheck('')} aria-label="关闭会话核验提示">知道了</Button></div>
+  if (audience === 'field' || (audience === 'customer' && user?.user_type === 'PLATFORM')) {
+    return <Suspense fallback={<Loading/>}><FieldWorkspace onLogout={() => void logout()} onChangePassword={onSelfPasswordChange}/></Suspense>
+  }
+  const content = <main id="main-content" className="content" tabIndex={-1}>{healthError != null && <ErrorNotice error={healthError}/>}
       {!canPage ? <div className="access-denied"><ShieldX size={35}/><h1>此页面暂不可访问</h1><p>当前账户未获服务端权限。</p></div> : <AnimatePresence mode="wait"><motion.div key={generation} initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}}><RenderFailureBoundary key={`${generation}:${page}`} onExit={page !== 'summary' && pageAllowed('summary') ? () => navigate('summary') : undefined}><AuthorizedReadScope><Suspense fallback={<Loading/>}>{(() => {
         switch (page) {
           case 'maintenance-work-orders': return <MaintenanceWorkOrdersPage/>
+          case 'maintenance-records': return <MaintenanceRecords/>
+          case 'analysis': return <AnalysisPage/>
+          case 'tool-access': return <ToolAccessPage/>
           case 'fire-archives': return <FireArchivesPage/>
           case 'payment-settings': return <PaymentSettingsPage/>
           case 'alarm-sessions': return <AlarmSessionsPage/>
@@ -265,16 +198,21 @@ function Workspace({ health, healthError, onSelfPasswordChange }: { health?: Hea
           case 'device-faults': return <DeviceFaultsPage/>
           case 'alarm-base-config': return <AlarmBaseConfigurationPage/>
           case 'resource-linkage': return <ResourceLinkagePage/>
-          case 'summary': return <Dashboard/>
+          case 'summary':
+            if (audience === 'customer') return <CustomerOverviewPage/>
+            if (dashboard.error) return <ErrorNotice error={dashboard.error} retry={dashboard.refresh}/>
+            return dashboard.data ? <dashboard.data.Dashboard/> : <Loading/>
           case 'devices': return <DevicesPage/>
           case 'alarms': return <DutyWorkbenchPage/>
           case 'settings': return <SettingsPage/>
           case 'units': return <UnitsPage/>
           case 'places': return <PlacesPage/>
           case 'relations': return <RelationsPage/>
+          case 'accounts': return <AccountDirectory/>
           case 'users': return <UsersPage platform={false}/>
           case 'platform-users': return <UsersPage platform/>
           case 'roles': return <RolesPage/>
+          case 'permission-guide': return <PermissionGuidePage/>
           case 'products': return <ProductsPage/>
           case 'sources': return <SourcesPage health={health}/>
           case 'hikvision': return <HikvisionPage/>
@@ -287,7 +225,6 @@ function Workspace({ health, healthError, onSelfPasswordChange }: { health?: Hea
           case 'profiles': return <ProfilesPage/>
           case 'bulk-io': return <BulkIoPage/>
           case 'account': return <AccountPage/>
-          case 'distribution': return <DistributionPage/>
           case 'wall': return <WallPage/>
           case 'notification-contacts': return <NotificationContactsPage/>
           case 'notification-provider': return <NotificationProviderPage/>
@@ -301,7 +238,93 @@ function Workspace({ health, healthError, onSelfPasswordChange }: { health?: Hea
           default: return <Empty title="页面未启用"/>
         }
       })()}</Suspense></AuthorizedReadScope></RenderFailureBoundary></motion.div></AnimatePresence>}
-    </main><footer className="workspace-footer"><span>{brand.fullName}</span><span><Unplug size={12}/>事件记录不替代现场核查与应急处置</span></footer></div>
-    {audience === 'customer' && <nav className="customer-bottom-nav" aria-label="用户端快捷导航">{customerTabs.map(tab => { const Icon = tab.icon; const active = groupFor(page) === tab.group; return <button key={tab.group} type="button" aria-current={active ? 'page' : undefined} disabled={!pageAllowed(tab.page)} onClick={() => { navigate(tab.page); setMobileOpen(false) }}><Icon size={19}/><span>{tab.label}</span></button> })}</nav>}
-  </div>
+  </main>
+  if (audience === 'customer') {
+    const sections = customerGroups.map(group => ({
+      id: group.id, label: group.label, icon: group.icon, shortcut: customerShortcuts[group.id],
+      items: group.items.filter(pageAllowed).map(page => ({ page, title: page === 'summary' ? '控制台' : navigation.find(item => item.page === page)?.title ?? group.label })),
+    }))
+    const pageTitle = navigation.find(item => item.page === page)?.title
+    return <CustomerWorkspace sections={sections} page={page} title={page === 'summary' ? '控制台' : pageTitle} onPage={navigate}
+      onRevalidate={() => void revalidate(true)} onPasswordChange={onSelfPasswordChange} onLogout={() => void logout()}>
+      {sessionNotice}
+      <Suspense fallback={null}><CustomerAlarmMonitor/></Suspense>
+      {content}
+    </CustomerWorkspace>
+  }
+  const sidebar = arrange(sections.map(s => s.id), preferences.layouts.sidebar, true)
+  const domains = [
+    { name: '日常业务', ids: ['overview', 'assets', 'alarms', 'faults', 'maintenance', 'customers'] },
+    { name: '运营管理', ids: ['notifications', 'billing', 'system'] },
+    { name: '技术管理', ids: ['technical'] },
+  ]
+  function moduleButton(id: string) {
+    const { label, items, icon: Icon } = sections.find(s => s.id === id)!
+    const selected = active?.id === id
+    return <button key={id} className={selected ? 'nav-item active' : 'nav-item'} aria-current={selected ? 'page' : undefined}
+      onClick={() => choosePage(arrange(items, preferences.layouts[id]).landing)}><Icon size={18} aria-hidden/>{label}</button>
+  }
+  const nav = <>{homeLink('brand')}
+    <div className="nav-page-search"><Input type="search" aria-label="搜索页面名称" value={pageSearch} onChange={event => setPageSearch(event.target.value)} placeholder="搜索功能" autoComplete="off"/></div>
+    <nav aria-label="业务导航">
+      {query ? <div className="nav-search-results">{searchResults.map(({ target, group }) =>
+        <button key={target} className="nav-item" onClick={() => choosePage(target)}>{sectionTitle(target)}<small>{group}</small></button>
+      )}{!searchResults.length && <p className="nav-search-empty">无匹配功能</p>}<button className="nav-search-clear" onClick={() => setPageSearch('')}>返回全部功能</button></div> :
+        <>{preferences.layouts.sidebar ? sidebar.visible.map(moduleButton) : domains.map(domain => {
+          const ids = domain.ids.filter(id => sidebar.visible.includes(id))
+          return ids.length > 0 && <div key={domain.name} className="nav-domain">
+            {domain.name !== '技术管理' && <span>{domain.name}</span>}
+            {ids.map(moduleButton)}
+          </div>
+        })}
+          {!!sidebar.more.length && <><button className="nav-item" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? <ChevronDown size={18}/> : <ChevronRight size={18}/>}其他功能</button>
+            {expanded && sidebar.more.map(moduleButton)}</>}
+        </>}
+    </nav>
+    <div className="sidebar-bottom"><span className="sidebar-version"><ShieldCheck size={14}/> 管理工作空间</span></div>
+  </>
+  const views = active?.items ?? []
+  const shortcuts = fieldPages.filter(([target]) => pageAllowed(target))
+  return <ConfigProvider theme={{ token: { colorPrimary: '#006e6c', colorText: '#162f3b', colorError: '#ad3028', colorWarning: '#905500', borderRadius: 6 } }}><div className="app-shell">
+    <aside className="sidebar desktop-sidebar">{nav}</aside>
+    {shortcuts.length > 0 && <nav className="field-nav" aria-label="管理快捷入口">
+      {shortcuts.map(([target, title, Icon]) => <button key={target} type="button" aria-current={page === target ? 'page' : undefined}
+        onClick={() => {
+          if (page !== target) choosePage(target)
+          window.scrollTo(0, 0)
+        }}><Icon size={21} aria-hidden/>{title}</button>)}
+    </nav>}
+    <div className="main-shell"><header className="topbar">
+      <div className="topbar-left">
+        {homeLink('topbar-brand', true)}
+        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}><SheetTrigger asChild><Button variant="ghost" size="icon" className="mobile-nav-trigger" aria-label="打开导航"><Menu/></Button></SheetTrigger><SheetContent side="left" className="mobile-sidebar"><SheetHeader className="sr-only"><SheetTitle>平台导航</SheetTitle><SheetDescription>选择工作空间页面</SheetDescription></SheetHeader>{nav}</SheetContent></Sheet>
+        <div className="breadcrumb">{active?.label ?? sectionTitle(page)}{active && views.length > 1 && <><ChevronRight size={14}/><span>{current?.title}</span></>}</div>
+      </div>
+      <div className="topbar-right"><Button type="button" variant="ghost" size="icon-sm" onClick={() => void revalidate(true)} aria-label="重新核验当前会话" title="重新核验当前会话。服务端逐请求校验；离线已显示内容无法由浏览器撤回。"><RefreshCw size={16}/></Button><span className="header-divider"/>
+        {pageAllowed('bulk-io') && <Button variant="ghost" size="sm" aria-label="导入导出记录" title="导入导出记录" onClick={() => choosePage('bulk-io')}><ArrowDownUp size={16}/><span className="transfer-caption">导入导出记录</span></Button>}
+        <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'my-profile', label: '个人中心', onClick: () => choosePage('my-profile') },
+          ...(pageAllowed('account') ? [{ key: 'account', label: sectionTitle('account'), onClick: () => choosePage('account') }] : []),
+          ...(sections.length ? [{ key: 'preferences', label: '界面偏好', icon: <Settings2 size={16}/>, onClick: () => preferences.open('sidebar') }] : []),
+        ] }}>
+          <button className="pref-profile" aria-label="个人菜单" aria-haspopup="menu">
+            <span className="user-avatar"><UserRound size={18}/></span><span className="user-info"><strong>{user?.name || user?.username}</strong><small>平台账户</small></span><ChevronDown size={14}/>
+          </button>
+        </Dropdown>
+        <Button variant="ghost" size="icon-sm" onClick={onSelfPasswordChange} aria-label="修改自己的密码" title="修改自己的密码"><KeyRound size={17}/></Button><Button variant="ghost" size="icon-sm" onClick={() => void logout()} aria-label="退出登录" title="退出登录"><LogOut size={17}/></Button></div>
+    </header>
+    {sessionNotice}
+    <div className="workspace-tools" hidden={!scopedPages[page] && views.length < 2}>
+      {active && current && views.length > 1 && <WorkspaceTabs section={active} page={current.pages[0]} saved={preferences.layouts[active.id]}
+        choose={choosePage} title={viewTitle} edit={() => preferences.open(active.id)}/>}
+      <div className="workspace-filter" hidden={!scopedPages[page]}><ScopeTreePanel compact/></div>
+    </div>
+    {current && current.pages.length > 1 && <nav aria-label={current.title + '功能'} className="workspace-actions">
+      {current.pages.map(id => <button key={id} type="button" aria-current={id === page ? 'page' : undefined} onClick={() => choosePage(id)}>{sectionTitle(id)}</button>)}
+    </nav>}
+    {preferences.editing && <NavigationEditor preferences={preferences} sections={sections} title={viewTitle}/>}
+    {content}
+    <footer className="workspace-footer"><span>{brand.fullName}</span><span><Unplug size={12}/>事件记录不替代现场核查与应急处置</span></footer></div>
+  </div></ConfigProvider>
 }

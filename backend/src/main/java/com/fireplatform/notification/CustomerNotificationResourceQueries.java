@@ -4,8 +4,12 @@ import com.fireplatform.shared.ApiError;
 import com.fireplatform.shared.Page;
 import com.fireplatform.shared.Pagination;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,7 +25,9 @@ public class CustomerNotificationResourceQueries {
     public record Balance(String accountId, String ownerType, String ownerId, String ownerName,
                           long smsTotal, long smsUsed, long smsRemaining,
                           long voiceTotal, long voiceUsed, long voiceRemaining,
-                          boolean enabled, OffsetDateTime updatedAt) { }
+                          boolean enabled, OffsetDateTime updatedAt,
+                          long smsAvailableTotal, long voiceAvailableTotal,
+                          boolean smsShared, boolean voiceShared) { }
     public record Entry(String id, String accountId, String channel, String kind,
                         long quantity, long balanceAfter, OffsetDateTime createdAt) { }
 
@@ -40,13 +46,68 @@ public class CustomerNotificationResourceQueries {
         if (allowed.isEmpty()) return List.of();
         var keys = new HashSet<String>();
         for (var destination : allowed) keys.add(destination.ownerType() + ":" + destination.ownerId());
+        var policy = resources.debitPolicy(tenant);
+        var enabledAccounts = new HashMap<String, long[]>();
+        var enabledRows = jdbc.query("SELECT owner_type,owner_id,sms_total,sms_used,voice_total,voice_used FROM notification_resource_accounts WHERE tenant_id=? AND enabled=TRUE",
+                (rs, n) -> new Object[]{rs.getString(1), rs.getString(2), rs.getLong(3) - rs.getLong(4), rs.getLong(5) - rs.getLong(6)}, tenant);
+        for (var row : enabledRows) {
+            enabledAccounts.put(row[0] + ":" + row[1], new long[]{(Long) row[2], (Long) row[3]});
+        }
         return jdbc.query("SELECT * FROM notification_resource_accounts WHERE tenant_id=? ORDER BY owner_type,owner_name,id",
-                (rs, n) -> new Balance(rs.getString("id"), rs.getString("owner_type"), rs.getString("owner_id"),
-                        rs.getString("owner_name"), rs.getLong("sms_total"), rs.getLong("sms_used"),
-                        rs.getLong("sms_total") - rs.getLong("sms_used"), rs.getLong("voice_total"),
-                        rs.getLong("voice_used"), rs.getLong("voice_total") - rs.getLong("voice_used"),
-                        rs.getBoolean("enabled"), rs.getObject("updated_at", OffsetDateTime.class)), tenant)
+                (rs, n) -> {
+                    String ownerType = rs.getString("owner_type"), ownerId = rs.getString("owner_id");
+                    var available = available(tenant, policy, enabledAccounts, ownerType, ownerId);
+                    return new Balance(rs.getString("id"), ownerType, ownerId, rs.getString("owner_name"),
+                        rs.getLong("sms_total"), rs.getLong("sms_used"), rs.getLong("sms_total") - rs.getLong("sms_used"),
+                        rs.getLong("voice_total"), rs.getLong("voice_used"), rs.getLong("voice_total") - rs.getLong("voice_used"),
+                        rs.getBoolean("enabled"), rs.getObject("updated_at", OffsetDateTime.class),
+                        available.sms(), available.voice(), available.sharedSms(), available.sharedVoice());
+                }, tenant)
                 .stream().filter(balance -> keys.contains(balance.ownerType() + ":" + balance.ownerId())).toList();
+    }
+
+    private record Available(long sms, long voice, boolean sharedSms, boolean sharedVoice) { }
+
+    /** Only aggregated totals for the target path are returned; upper accounts never leak into the response. */
+    private Available available(String tenant, NotificationResourceService.DebitPolicy policy, Map<String, long[]> enabledAccounts,
+            String ownerType, String ownerId) {
+        List<String> path = new ArrayList<>();
+        if ("POINT".equals(ownerType)) {
+            path.add("POINT:" + ownerId);
+            var points = jdbc.queryForList("SELECT place_id FROM installation_points WHERE id=? AND tenant_id=?", String.class, ownerId, tenant);
+            String place = points.isEmpty() ? null : points.getFirst();
+            addPlacePath(tenant, place, path);
+        } else if ("PLACE".equals(ownerType)) {
+            addPlacePath(tenant, ownerId, path);
+        }
+        path.add("ORGANIZATION:" + tenant);
+        if (policy.topDown()) java.util.Collections.reverse(path);
+        List<String> eligible = new ArrayList<>();
+        for (String key : path) {
+            if (!enabledAccounts.containsKey(key)) continue;
+            eligible.add(key);
+            if (!policy.fallback()) break;
+        }
+        long sms = 0, voice = 0;
+        boolean sharedSms = false, sharedVoice = false;
+        String own = ownerType + ":" + ownerId;
+        for (String key : eligible) {
+            long[] values = enabledAccounts.get(key);
+            if (values[0] > 0) { sms += values[0]; if (!key.equals(own)) sharedSms = true; }
+            if (values[1] > 0) { voice += values[1]; if (!key.equals(own)) sharedVoice = true; }
+        }
+        return new Available(sms, voice, sharedSms, sharedVoice);
+    }
+
+    private void addPlacePath(String tenant, String place, List<String> path) {
+        var seen = new HashSet<String>();
+        String current = place;
+        while (current != null && !current.isBlank() && seen.add(current) && seen.size() <= 64) {
+            var rows = jdbc.queryForList("SELECT parent_place_id FROM places WHERE id=? AND tenant_id=?", String.class, current, tenant);
+            if (rows.isEmpty()) break;
+            path.add("PLACE:" + current);
+            current = rows.getFirst();
+        }
     }
 
     /** Paginated ledger for one account the caller may still recharge; revoked access is rejected. */

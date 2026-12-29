@@ -1,0 +1,49 @@
+/* 设备分组抽屉，仅作用在 #popup .dg 与 .dg-* 上，沿用工作台配色变量。 */
+#popup .dg {display:flex;flex-direction:column;gap:14px;font-size:14px;line-height:1.6}
+#popup .dg h3 {margin:0;font-size:16px;line-height:1.4}
+#popup .dg p {margin:0}
+.dg-note {padding:9px 11px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;background:var(--tint);color:var(--muted);font-size:13px;line-height:1.65}
+.dg-create {display:flex;flex-direction:column;gap:10px;padding:13px;border:1px solid var(--line);border-radius:8px}
+#popup .dg .dg-field {display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:0;padding:0;font-weight:600;cursor:default}
+#popup .dg .dg-field input {display:block;width:100%;height:auto;min-height:40px;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);font-weight:400;cursor:text}
+#popup .dg .dg-field input::placeholder {color:var(--muted)}
+.dg-kind {min-width:0;margin:0;padding:0;border:0}
+.dg-kind legend {margin-bottom:4px;padding:0;font-weight:600}
+#popup .dg .dg-kind label {display:flex;align-items:flex-start;gap:9px;margin:0 0 6px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--paper);font-weight:400;cursor:pointer}
+#popup .dg .dg-kind label:last-child {margin-bottom:0}
+#popup .dg .dg-kind label:has(input:checked) {border-color:var(--accent);background:var(--tint)}
+#popup .dg .dg-kind input[type=radio] {display:inline-block;flex:none;width:17px;min-height:17px;height:17px;margin:2px 0 0;padding:0;cursor:pointer;accent-color:var(--accent)}
+#popup .dg .dg-kind label span {display:flex;flex-direction:column;gap:1px;min-width:0}
+.dg-kind b {font-weight:600}
+.dg-kind small,.dg-sub {color:var(--muted);font-size:13px;line-height:1.55}
+.dg-snapshot {display:flex;flex-direction:column;gap:4px;padding:9px 11px;border-radius:7px;background:var(--tint)}
+.dg-snapshot[hidden] {display:none}
+.dg-capture {font-weight:600;overflow-wrap:anywhere}
+.dg-warn {color:var(--amber);font-size:13px;line-height:1.6}
+.dg-msg {padding:7px 10px;border-radius:6px;font-size:13px;line-height:1.55}
+.dg-msg[hidden] {display:none}
+.dg-err {border-left:3px solid var(--red);background:var(--alarm);color:var(--red)}
+.dg-ok {border-left:3px solid var(--ok);background:var(--quiet);color:var(--ok)}
+.dg-form-actions {display:flex;justify-content:flex-end}
+#popup .dg button.primary {margin-top:0}
+.dg-sep {margin:2px 0 0;border:0;border-top:1px solid var(--line)}
+.dg-list {display:flex;flex-direction:column;gap:9px}
+.dg-listhead {display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.dg-listhead small {color:var(--muted)}
+.dg-card {display:flex;flex-direction:column;gap:5px;padding:11px 12px 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.dg-card header {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dg-card h4 {margin:0;font-size:15px;line-height:1.4;overflow-wrap:anywhere}
+.dg-badge {flex:none;padding:1px 8px;border-radius:99px;background:var(--tint);color:var(--accent);font-size:12px;font-weight:600}
+.dg-badge.dg-fixed {background:var(--quiet);color:var(--ok)}
+.dg-def {font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.dg-preview {font-size:13px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.dg-ids {font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.dg-card-actions {display:flex;gap:8px;margin-top:3px}
+#popup .dg .dg-card-actions button {min-height:34px;margin-top:0;padding:5px 12px;font-size:13px}
+#popup .dg .dg-del {border:1px solid var(--line);background:none;color:var(--red)}
+#popup .dg .dg-del:hover {border-color:var(--red);background:var(--alarm);color:var(--red)}
+.dg-empty {padding:16px 12px;border:1px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;line-height:1.7}
+@media(max-width:600px){
+  #popup .dg .dg-kind label {padding:9px}
+  #popup .dg .dg-card-actions button {min-height:40px}
+}

@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Pager } from '@/components/common'
+import { LegacyChannels } from '@/components/legacy-channels'
 
 const states: LegacyIngestState[] = ['NORMALIZED', 'DUPLICATE', 'PENDING_DECODER', 'FAILED']
 const stateLabels: Record<LegacyIngestState, string> = { NORMALIZED: '已标准化', DUPLICATE: '重复报文', PENDING_DECODER: '待解码', FAILED: '失败' }
@@ -63,7 +64,8 @@ export function LegacyIngestPage() {
   const exportFilters = exportKind === 'MESSAGES' ? { state, platform } : { run_id: runId }
 
   return <main className="space-y-6 p-6">
-    <header><h1 className="text-2xl font-semibold">接入镜像</h1><p className="text-muted-foreground">旧平台报文接收、标准化与旧数据管理。</p></header>
+    <header><h1 className="text-2xl font-semibold">旧烟感接入</h1><p className="text-muted-foreground">核对平台接收、解码及设备归属。</p></header>
+    <LegacyChannels/>
     {activeTab === 'messages' && <section aria-label="当前页报文状态">
       <h2 className="text-sm font-medium text-muted-foreground">当前页状态 · 最多 {pageSize} 条（非全量统计）</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{states.map(value => <Card key={value}><CardHeader><CardTitle className="text-sm font-medium">{stateLabels[value]}</CardTitle></CardHeader><CardContent className="text-2xl font-semibold">{messagesLoaded ? counts[value] : '—'}</CardContent></Card>)}</div>
@@ -83,7 +85,7 @@ export function LegacyIngestPage() {
         <label>平台<select aria-label="按平台筛选" className="ml-2 rounded border p-2" value={platform} onChange={event => { setPage(1); setPlatform(event.target.value) }}><option value="">全部平台</option>{platforms.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <Button variant="outline" onClick={() => setExportKind('MESSAGES')}>导出报文</Button>
       </div></CardHeader><CardContent><div className="w-full overflow-x-auto">
-        <Table><TableHeader><TableRow><TableHead>时间</TableHead><TableHead>入口</TableHead><TableHead>平台</TableHead><TableHead>设备</TableHead><TableHead>单位</TableHead><TableHead>状态</TableHead><TableHead>失败码</TableHead><TableHead>事件数</TableHead></TableRow></TableHeader>
+        <Table><TableHeader><TableRow><TableHead>平台接收时间</TableHead><TableHead>入口</TableHead><TableHead>平台</TableHead><TableHead>设备</TableHead><TableHead>单位</TableHead><TableHead>状态</TableHead><TableHead>失败码</TableHead><TableHead>事件数</TableHead></TableRow></TableHeader>
           <TableBody>{items.map(item => <TableRow key={item.id} className="cursor-pointer" onClick={() => void openDetail(item)}><TableCell>{text(item.received_at)}</TableCell><TableCell>{text(item.ingress)}</TableCell><TableCell>{text(item.vendor_platform)}</TableCell><TableCell>{text(item.vendor_device_id)}</TableCell><TableCell>{text(item.tenant_id)}</TableCell><TableCell><Badge variant={item.state === 'FAILED' ? 'destructive' : 'secondary'}>{stateLabels[item.state]}</Badge>{item.state === 'FAILED' && item.failure_code === 'UNKNOWN_DEVICE' && <span className="ml-2 text-sm">未识别到设备，报文已记录。</span>}</TableCell><TableCell>{text(item.failure_code)}</TableCell><TableCell>{text(item.event_count ?? item.events?.length)}</TableCell></TableRow>)}</TableBody></Table>
         {messagesLoading && <p className="p-4 text-muted-foreground">正在读取接入报文…</p>}
         {messagesLoaded && items.length === 0 && <p className="p-4 text-muted-foreground">暂无接入报文</p>}
@@ -108,6 +110,7 @@ export function LegacyIngestPage() {
       {detailError && <p role="alert">详情读取失败：{detailError}</p>}
       {unknownDevice && <p role="alert" className="rounded border border-destructive p-3">未识别到设备（UNKNOWN_DEVICE）：报文已记录，但未关联设备。</p>}
       <section><h2 className="font-semibold">认设备结果</h2><p>{detail.summary.device_id ? `已关联设备：${detail.summary.device_id}` : unknownDevice ? '未识别到设备' : '没有关联设备'}</p><p>状态：{stateLabels[detail.summary.state]}</p><p>失败码：{text(detail.summary.failure_code)}</p></section>
+      <section><h2 className="font-semibold">处理进度</h2><p>来源时间：{detail.summary.observed_at || '未知'}</p><p>平台接收：{detail.summary.received_at}</p><p>应用完成：{detail.summary.applied_at || '未确认'}</p><p>重传次数：{detail.summary.duplicate_count ?? '未知'}</p></section>
       <details><summary className="cursor-pointer font-semibold">原始报文</summary>{detail.payload_redacted ? <p className="mt-2 rounded bg-muted p-3 text-sm">需要独立的原文权限（messages:raw）后查看原始报文；此处不猜测或回退。</p> : <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-3">{detail.payload_raw ?? '未提供原始报文'}</pre>}</details>
       <section><h2 className="mb-2 font-semibold">事件列表（{detail.events.length}）</h2>{detail.events.length ? <ul className="space-y-2">{detail.events.map((event, index) => <li key={event.id ?? index} className="rounded border p-3"><p>{event.kind} · {text(event.method)}</p><p>{text(event.observed_at)}</p><pre className="whitespace-pre-wrap">{typeof event.params_json === 'string' ? event.params_json : JSON.stringify(event.params_json ?? {}, null, 2)}</pre></li>)}</ul> : <p>暂无事件</p>}</section>
     </div>}</SheetContent></Sheet>

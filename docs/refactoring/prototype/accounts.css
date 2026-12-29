@@ -1,0 +1,162 @@
+/* 账号与权限：仅作用于 #accounts 及 #popup 内的 .acc-*，沿用工作台配色变量。 */
+#accounts {display:flex;flex-direction:column;gap:14px;min-width:0;font-size:14px;line-height:1.6}
+#accounts * {min-width:0}
+.acc-head {display:flex;align-items:flex-start;justify-content:space-between;gap:10px 14px;flex-wrap:wrap}
+.acc-head h2 {margin:0;font-size:19px;line-height:1.35}
+.acc-head .sub {margin:4px 0 0;font-size:13px;line-height:1.65;max-width:76ch}
+.acc-head .actions {flex:none}
+.acc-head .actions button {min-height:38px}
+#accounts .acc-modes {display:inline-flex;align-self:flex-start;gap:2px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+#accounts .acc-modes button {min-height:34px;padding:5px 12px;border:0;border-radius:6px;background:none;color:var(--muted);font-size:13px;font-weight:600}
+#accounts .acc-modes button[aria-pressed=true] {background:var(--tint);color:var(--accent)}
+.acc-tabs {display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#accounts .acc-tabs button {min-height:34px;padding:5px 11px;border:1px solid transparent;border-radius:99px;background:none;color:var(--muted);font-size:13px;font-weight:600}
+#accounts .acc-tabs button b {font-weight:600;font-family:Consolas,monospace;font-size:12px;margin-left:2px}
+#accounts .acc-tabs button[aria-selected=true] {background:var(--tint);border-color:var(--line);color:var(--accent)}
+.acc-tools {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.acc-tools input[type=search] {flex:1 1 230px;min-height:38px;margin:0;padding:6px 10px;font-size:14px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink)}
+.acc-tools .sub {font-size:12.5px;color:var(--muted)}
+.acc-list {display:flex;flex-direction:column;gap:9px}
+.acc-card {display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+.acc-card.acc-off {background:var(--tint);opacity:.9}
+.acc-main {flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:5px}
+.acc-title {display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px}
+.acc-title strong {font-size:15px;overflow-wrap:anywhere}
+.acc-badge {display:inline-flex;align-items:center;padding:1px 7px;border-radius:99px;background:var(--tint);color:var(--accent);font-size:12px;font-weight:600;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+.acc-badge.acc-super {background:var(--quiet);color:var(--ok)}
+.acc-badge.acc-op {background:var(--alarm);color:var(--red)}
+.acc-state {display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--ok)}
+.acc-state:before {content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+.acc-state.off {color:var(--muted)}
+.acc-meta {margin:0;font-size:12.5px;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+.acc-meta code {font-family:Consolas,monospace;color:var(--ink);font-size:12.5px}
+.acc-ends {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:2px}
+.acc-end {display:flex;flex-direction:column;gap:1px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--paper);min-width:0}
+.acc-card.acc-off .acc-end {background:transparent}
+.acc-end.acc-endblocked {background:transparent;border-style:dashed}
+.acc-endlabel {font-size:11.5px;color:var(--muted);line-height:1.45}
+.acc-rolename {font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.acc-end small {font-size:11.5px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.acc-nologin {color:var(--red);font-size:12.5px;font-weight:600;overflow-wrap:anywhere}
+.acc-muted {color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+.acc-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px 6px;flex:none;max-width:220px}
+#accounts .acc-actions button {min-height:32px;padding:4px 9px;font-size:12.5px;font-weight:600;border-radius:6px;white-space:nowrap}
+#accounts button.acc-danger,#popup .acc-danger {color:var(--red);border-color:var(--line);background:none}
+#accounts button.acc-danger:hover,#popup .acc-danger:hover {border-color:var(--red);background:var(--alarm);color:var(--red)}
+.acc-empty {margin:0;padding:22px 12px;border:1px dashed var(--line);border-radius:8px;text-align:center;color:var(--muted);font-size:13px;line-height:1.7}
+.acc-note {margin:0;padding:9px 11px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;background:var(--tint);color:var(--muted);font-size:12.5px;line-height:1.7;overflow-wrap:anywhere}
+.acc-roleblock {display:flex;flex-direction:column;gap:8px}
+.acc-blockhead {display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:6px}
+.acc-blockhead h3 {margin:0;font-size:15px}
+.acc-blockhead small {font-size:12px;color:var(--muted);line-height:1.6}
+.acc-roles {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.acc-rolecard {display:flex;flex-direction:column;gap:5px;padding:10px 11px;border:1px solid var(--line);border-radius:8px;background:var(--paper);min-width:0}
+.acc-rolehead {display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap}
+.acc-rolehead strong {font-size:14px;overflow-wrap:anywhere}
+.acc-rolehint {margin:0;font-size:12px;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+.acc-roleactions {display:flex;flex-wrap:wrap;gap:5px 6px;margin-top:2px}
+#accounts .acc-roleactions button {min-height:32px;padding:4px 9px;font-size:12.5px;font-weight:600;border-radius:6px}
+
+/* 抽屉：账号编辑、角色矩阵与有效权限 */
+#popup .acc-form,#popup .acc-view {display:flex;flex-direction:column;gap:12px;font-size:13.5px;line-height:1.6;min-width:0}
+#popup .acc-view h3 {margin:0;font-size:15px;line-height:1.4}
+#popup .acc-form p,#popup .acc-view p {margin:0;overflow-wrap:anywhere}
+#popup .acc-form fieldset {min-width:0;margin:0}
+#popup .acc-form .acc-grid2 {display:grid;grid-template-columns:1fr 1fr;gap:9px}
+#popup .acc-form .acc-field {display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:0;padding:0;font-weight:600;font-size:13px;cursor:default}
+#popup .acc-form .acc-field em {font-style:normal;font-weight:400;color:var(--muted);font-size:11.5px;margin-left:3px}
+#popup .acc-form .acc-field small {font-weight:400;color:var(--muted);font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
+#popup .acc-form input:not([type=checkbox]):not([type=radio]),#popup .acc-form select {display:block;width:100%;min-height:38px;height:auto;margin:0;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);font:inherit;font-weight:400;cursor:auto}
+#popup .acc-form select {cursor:pointer}
+#popup .acc-form input[readonly],#popup .acc-form input:disabled,#popup .acc-form select:disabled {background:var(--tint);color:var(--muted);cursor:not-allowed}
+#popup .acc-form input::placeholder {color:var(--muted)}
+#popup .acc-form .acc-check {display:flex;align-items:flex-start;gap:8px;margin:0;padding:5px 0;font-weight:400;font-size:13px;line-height:1.55;cursor:pointer}
+#popup .acc-form .acc-check input[type=checkbox] {flex:none;display:inline-block;width:17px;min-height:17px;height:17px;margin:2px 0 0;padding:0;cursor:pointer;accent-color:var(--accent)}
+#popup .acc-form .acc-check > span {display:flex;flex-direction:column;gap:1px;min-width:0;overflow-wrap:anywhere}
+#popup .acc-form .acc-check b {font-weight:600;font-size:13px}
+#popup .acc-form .acc-check small {font-weight:400;color:var(--muted);font-size:11.5px;line-height:1.55}
+#popup .acc-form .acc-check.acc-disabled {opacity:.6;cursor:not-allowed}
+.acc-switches {display:flex;flex-direction:column;gap:0;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+#popup .acc-form .acc-switches .acc-check + .acc-check {border-top:1px dashed var(--line);margin-top:2px;padding-top:7px}
+#popup .acc-form .acc-endbox {border:1px solid var(--line);border-radius:8px;padding:10px 11px 11px;background:var(--paper);display:flex;flex-direction:column;gap:8px}
+#popup .acc-form .acc-endbox.acc-endblocked {background:var(--tint)}
+#popup .acc-form .acc-endbox legend {padding:0 5px;font-weight:700;font-size:14px}
+#popup .acc-form .acc-endbox legend small {font-weight:400;color:var(--muted);font-size:11.5px;margin-left:4px}
+.acc-hint {margin:0;font-size:12px;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+.acc-warn {margin:0;padding:8px 10px;border-left:3px solid var(--red);border-radius:0 6px 6px 0;background:var(--alarm);color:var(--red);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
+.acc-err {margin:0;padding:8px 10px;border-left:3px solid var(--red);border-radius:0 6px 6px 0;background:var(--alarm);color:var(--red);font-size:12.5px;line-height:1.6;overflow-wrap:anywhere}
+.acc-err[hidden] {display:none}
+.acc-scope {display:flex;flex-direction:column;gap:6px;padding:8px 9px;border:1px dashed var(--line);border-radius:7px;background:var(--tint)}
+.acc-scopehead {display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px}
+.acc-scopehead b {font-size:12.5px;font-weight:600}
+.acc-scopehead small {font-size:11px;color:var(--muted);line-height:1.5}
+.acc-checks {display:flex;flex-wrap:wrap;gap:0 12px}
+.acc-checks .acc-check {padding:2px 0}
+#popup .acc-form .acc-poschecks {flex-direction:column;gap:0}
+#popup .acc-form .acc-poschecks .acc-check small {display:inline;font-family:Consolas,monospace;font-size:11px;color:var(--muted)}
+.acc-scopetools {display:flex;flex-wrap:wrap;gap:4px 12px;padding-top:3px;border-top:1px solid var(--line)}
+#popup .acc-form .acc-link {background:none;border:0;color:var(--accent);font-size:12.5px;font-weight:600;min-height:28px;padding:2px 0;margin:0}
+#popup .acc-form .acc-link:hover {text-decoration:underline;background:none}
+.acc-copy {display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px 8px;padding-top:6px;border-top:1px solid var(--line)}
+#popup .acc-form .acc-copy .acc-field {flex:1 1 130px;font-size:12px;font-weight:500}
+#popup .acc-form .acc-copy select {min-height:34px;font-size:12.5px}
+#popup .acc-form .acc-copybtn {min-height:34px;padding:4px 9px;font-size:12px;font-weight:600;flex:1 1 auto;white-space:normal}
+.acc-preview {margin:0;padding:7px 9px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;background:var(--tint);color:var(--ink);font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.acc-form-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding-top:3px}
+#popup .acc-form .acc-form-actions .primary {margin-top:0;min-height:40px;padding:7px 15px}
+.acc-permhead {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.acc-permhead b {font-size:14px}
+.acc-matrix {display:flex;flex-direction:column;gap:8px}
+#popup .acc-form .acc-mod {border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:var(--paper);min-width:0}
+#popup .acc-form .acc-mod legend {padding:0 4px;font-weight:700;font-size:13px}
+#popup .acc-form .acc-mod legend small {font-weight:400;font-size:11px;color:var(--muted);margin-left:4px}
+#popup .acc-form .acc-perm {display:flex;align-items:flex-start;gap:9px;margin:0;padding:5px 0;font-weight:400;font-size:13px;line-height:1.5;cursor:pointer;border-top:1px dashed var(--line)}
+#popup .acc-form .acc-perm:first-of-type {border-top:0}
+#popup .acc-form .acc-perm input[type=checkbox] {flex:none;display:inline-block;width:17px;min-height:17px;height:17px;margin:2px 0 0;padding:0;cursor:pointer;accent-color:var(--accent)}
+#popup .acc-form .acc-perm > span {display:flex;flex-direction:column;gap:1px;min-width:0}
+#popup .acc-form .acc-perm b {font-weight:600;font-size:13px}
+#popup .acc-form .acc-perm small {color:var(--muted);font-size:11.5px;line-height:1.5;overflow-wrap:anywhere}
+.acc-special {display:inline-block;align-self:flex-start;font-style:normal;font-size:10.5px;font-weight:600;color:var(--amber);background:var(--alarm);border-radius:99px;padding:0 6px;line-height:1.65}
+.acc-summary {display:flex;flex-direction:column;gap:3px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.acc-summary code {font-family:Consolas,monospace}
+.acc-effpanel {display:flex;flex-direction:column;gap:5px;padding:10px 11px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.acc-effrole {font-weight:600;font-size:13.5px}
+.acc-effscope,.acc-effperm {font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
+.acc-tags {display:flex;flex-wrap:wrap;gap:4px 5px}
+.acc-tag {display:inline-block;padding:1px 7px;border:1px solid var(--line);border-radius:99px;background:var(--tint);font-size:11.5px;line-height:1.65;color:var(--ink);overflow-wrap:anywhere}
+.acc-tag-special {background:var(--alarm);color:var(--amber);border-color:var(--amber)}
+.acc-simplelist {list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.acc-simplelist li {display:flex;flex-direction:column;gap:1px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--paper)}
+.acc-simplelist code {font-family:Consolas,monospace;font-size:12px}
+.acc-simplelist small {font-size:11.5px;color:var(--muted)}
+
+@media(max-width:720px) {
+  .acc-card {flex-direction:column;gap:9px;padding:10px 11px}
+  .acc-actions {max-width:none;justify-content:flex-start;width:100%}
+  .acc-ends {grid-template-columns:1fr}
+  .acc-roles {grid-template-columns:1fr}
+}
+@media(max-width:600px) {
+  #accounts {padding:12px;gap:11px}
+  .acc-head h2 {font-size:17px}
+  #accounts .acc-modes {width:100%}
+  #accounts .acc-modes button {flex:1}
+  .acc-tabs {gap:4px}
+  #accounts .acc-tabs button {padding:5px 9px}
+  .acc-tools input[type=search] {flex-basis:100%}
+  .acc-list {gap:8px}
+  #accounts .acc-roleactions button {min-height:38px}
+  #accounts .acc-actions button {min-height:38px;flex:1 1 auto}
+  #popup .acc-form,#popup .acc-view {font-size:14px}
+  #popup .acc-form .acc-grid2 {grid-template-columns:1fr}
+  #popup .acc-form .acc-check {min-height:34px}
+  #popup .acc-form .acc-perm {min-height:40px;padding:6px 0}
+  #popup .acc-form .acc-copybtn {min-height:40px}
+  #popup .acc-form input:not([type=checkbox]):not([type=radio]),#popup .acc-form select {font-size:16px}
+}
+@media(max-width:420px) {
+  #popup:has(.acc-form),#popup:has(.acc-view) {padding:16px}
+  #accounts {padding:10px}
+  .acc-title strong {font-size:14px}
+  .acc-checks {gap:0 8px}
+}

@@ -150,7 +150,25 @@ describe('P3b1敏感SET/CLEAR、CAS与作用域销毁', () => {
     login(); let current = policy(), writes = 0
     const fetcher = vi.fn().mockImplementation((url: string, init?: RequestInit) => { if (init?.method === 'PUT') { writes++; if (writes === 1) return response({ code: 'FORBIDDEN', message: '当前账户无此参数写入范围', request_id: 'business-change-403' }, 403); current = policy('TENANT', 'tenant-a', 6, 1); return response({ policy: current, change: change(current, 'SET') }) } if (url.includes('/parameter-values/') && !url.includes('/history?')) return response(current); return basicFetch(url) }); vi.stubGlobal('fetch', fetcher); render(<ParametersPage/>); const user = userEvent.setup(); await choosePolicy(user); await user.click(screen.getByRole('button', { name: '设置参数覆盖' })); fill('覆盖整数值', '5'); fill('参数变更原因', '原业务内容'); await confirm(user, '确认设置参数覆盖'); await screen.findByText(/business-change-403/); await user.click(screen.getByRole('button', { name: '返回修改' })); fill('覆盖整数值', '6'); fill('参数变更原因', '新的业务内容'); await confirm(user, '确认设置参数覆盖'); await screen.findByText(/已保存 SET/); const calls = fetcher.mock.calls.filter(call => call[1]?.method === 'PUT'); expect((calls[0][1]!.headers as Headers).get('Idempotency-Key')).not.toBe((calls[1][1]!.headers as Headers).get('Idempotency-Key')); expect(JSON.parse(String(calls[1][1]!.body)).value).toBe(6)
   }, 20_000)
-  it('旧GLOBAL页面只补规则提示，旧settings PUT仍原CAS且不附幂等键/新覆盖API', async () => {
-    login(['settings:read', 'settings:write']); const fetcher = vi.fn().mockImplementation((_url: string, init?: RequestInit) => init?.method === 'PUT' ? response({}) : response({ items: [{ key, value: 7, min: 4, max: 9, unit: '分钟', description: '旧全局合同', revision: 2 }] })); vi.stubGlobal('fetch', fetcher); render(<SettingsPage/>); const user = userEvent.setup(); await screen.findByLabelText('设置值 · 分钟'); fill('设置值 · 分钟', '5'); await user.click(screen.getByRole('button', { name: '保存设置' })); await waitFor(() => expect(fetcher.mock.calls.some(call => call[1]?.method === 'PUT')).toBe(true)); const call = fetcher.mock.calls.find(call => call[1]?.method === 'PUT')!; expect(JSON.parse(String(call[1]!.body))).toEqual({ value: 5, expected_revision: 2 }); expect((call[1]!.headers as Headers).has('Idempotency-Key')).toBe(false); expect(fetcher.mock.calls.every(call => call[0].includes('/management/settings'))).toBe(true)
+  it('全局设置仍按版本保存，不写入参数覆盖或维护选项', async () => {
+    login(['settings:read', 'settings:write'])
+    const fetcher = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/management/maintenance-options?')) return response([])
+      return init?.method === 'PUT' ? response({}) : response({ items: [{ key, value: 7, min: 4, max: 9, unit: '分钟', description: '全局设置', revision: 2 }] })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    render(<SettingsPage/>)
+    const user = userEvent.setup()
+    await screen.findByLabelText('设置值 · 分钟')
+    fill('设置值 · 分钟', '5')
+    await user.click(screen.getByRole('button', { name: '保存设置' }))
+    const writes = () => fetcher.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    const [url, init] = writes()[0]
+    expect(url).toBe(`/api/management/settings/${key}`)
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(String(init.body))).toEqual({ value: 5, expected_revision: 2 })
+    expect((init.headers as Headers).has('Idempotency-Key')).toBe(false)
+    expect(fetcher.mock.calls.some(([path]) => path.includes('/parameter-values'))).toBe(false)
   })
 })

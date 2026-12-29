@@ -52,6 +52,35 @@ public class IdentityQueries {
         var base=jdbc.query("SELECT "+USER_COLUMNS+" FROM app_users WHERE "+where+" ORDER BY id LIMIT ? OFFSET ?",(rs,n)->base(rs),paged.toArray());
         return new Page<>(base.stream().map(this::enrich).toList(),total,p.page(),p.size());
     }
+    public record Account(String id, String username, String name, String userType, String tenantName, boolean enabled) {}
+
+    // One row per account, not per login terminal, role or device grant.
+    @Transactional(readOnly=true)
+    public Page<Account> accounts(String actor, boolean internal, boolean customers, ScopeFilter.Selection selection,
+                                  int page, Integer size, String keyword) {
+        var p=Pagination.of(page,size,sizes.defaultPageSize());
+        var conditions=new ArrayList<String>();
+        var args=new ArrayList<Object>();
+        if (internal) conditions.add("u.user_type='PLATFORM'");
+        if (customers) {
+            var scope=scopeFilter.units(actor,"u","tenant_id",null,selection);
+            conditions.add("(u.user_type='CUSTOMER' AND ("+scope.sql()+"))");
+            args.addAll(scope.bindings());
+        }
+        String from=" FROM app_users u LEFT JOIN tenants t ON t.id=u.tenant_id WHERE ("+String.join(" OR ",conditions)+")";
+        if (!keyword.isBlank()) {
+            String like=keyword(keyword.trim());
+            from+=" AND (LOWER(u.username) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!')";
+            args.add(like); args.add(like);
+        }
+        long total=jdbc.queryForObject("SELECT COUNT(*)"+from,Long.class,args.toArray());
+        args.add(p.size()); args.add(p.offset());
+        var rows=jdbc.query("SELECT u.id,u.username,u.display_name,u.user_type,t.name,u.enabled"+from
+            +" ORDER BY u.username,u.id LIMIT ? OFFSET ?",(rs,n)->new Account(rs.getString(1),rs.getString(2),
+            rs.getString(3),rs.getString(4),rs.getString(5),rs.getBoolean(6)),args.toArray());
+        return new Page<>(rows,total,p.page(),p.size());
+    }
+
     @Transactional(readOnly=true) public Page<ManagedUser> authorizedCustomers(String actor,String tenant,ScopeFilter.Selection selection,int page,Integer size,String keyword) {
         var p=Pagination.of(page,size,sizes.defaultPageSize()); String like=keyword(keyword);
         var scope=scopeFilter.units(actor,"app_users","tenant_id",tenant,selection);

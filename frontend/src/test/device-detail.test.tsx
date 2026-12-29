@@ -9,7 +9,8 @@ import { useSession } from '@/lib/store'
 import { management, customer, response } from './fixtures'
 import { ConfigProvider } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { queryDeviceDetailFaultEvents } from '@/lib/duty-api'
+import { queryAnomalies } from '@/lib/duty-api'
+import { anomaly } from './anomaly-fixtures'
 const time = '2026-10-25T04:20:00.123456Z', epochPolicy = { key: 'offline_threshold_minutes', value: 5, unit: '分钟', source_scope: 'GLOBAL', source_id: null, source_revision: 0, evaluated_at: time }
 const device = { id: 'd1', tenant_id: 'tenant-a', name: '当前详情名称', device_eui: 'synthetic-eui', model: '保存旧型号', address: '当前安装地址', connectivity: 'UNACTIVATED', physical_state: 'UNKNOWN', last_message_at: null, battery_percent: null, product_id: 'product-one', product_version_id: 'version-one', product_name: '保存旧产品名', version_number: 1, revision: 0, integration_state: 'PENDING_INTEGRATION', tenant_name: null, place_id: null, place_name: null, system_type: null, device_category: null, offline_policy: epochPolicy, battery_policy: { parameter_key: 'battery_low_threshold_percent', metric_key: 'battery_percent', unit: '%', status: 'NOT_CONFIGURED', comparator: null, threshold: null, source_scope: 'NONE', source_id: null, source_revision: 0, evaluated_at: time } }
 const detail = (change = {}) => ({ as_of: time, timezone: 'Asia/Shanghai', consumer: 'CONNECTIVITY_AND_OFFLINE_EVENTS', device: { ...device, status_display: { online_status: 'UNACTIVATED', customer_status: 'UNACTIVATED', business_statuses: [] }, ...change } })
@@ -25,6 +26,7 @@ function mock(override?: (url: string, init?: RequestInit) => Response | Promise
     
     if (/\/devices\/d[12]$/.test(url)) return raw(detail({ id: url.endsWith('d2') ? 'd2' : 'd1' }))
     if (/\/devices\/d[12]\/alarms\?/.test(url)) return response(workbench())
+    if (/\/devices\/d[12]\/telemetry$/.test(url)) return response({ items: [], total: 0, page: 1, size: 1 })
     throw new Error(`Unexpected device-detail endpoint ${url}`)
   }); vi.stubGlobal('fetch', fetcher); return fetcher
 }
@@ -32,10 +34,46 @@ const detailCalls = (fetcher: ReturnType<typeof vi.fn>) => fetcher.mock.calls.fi
 const alarmCalls = (fetcher: ReturnType<typeof vi.fn>) => fetcher.mock.calls.filter(call => /\/devices\/d[12]\/alarms\?/.test(call[0]))
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 async function relatedAlarmButton() {
-  await userEvent.setup().click(await screen.findByRole('tab', { name: '关联报警' }))
+  await userEvent.setup().click(await screen.findByRole('tab', { name: '报警记录' }))
   return screen.findByRole('button', { name: '读取关联报警' })
 }
 beforeEach(() => { useSession.getState().clear(); localStorage.clear(); sessionStorage.clear() })
+
+it('同卡转移必须先核对原设备，保存到详情所属单位并重读卡号', async () => {
+  const card = '89860000000000000003'
+  const changes: RequestInit[] = []
+  mock((url, init) => {
+    if (!url.includes('/embedded-sim-profiles/iccid')) return
+    if (init?.method === 'POST') changes.push(init)
+    return raw({ device_id: 'd1', tenant_id: 'tenant-a', revision: changes.length ? 2 : 1,
+      iccid: changes.length ? card : null, source: changes.length ? 'REPORTED' : null, reported: card,
+      observed_at: time, previous_device_id: changes.length ? null : 'd2', previous_serial: changes.length ? null : 'SN-002', previous_revision: changes.length ? null : 3, blocked: false })
+  }, ['device:read', 'sim-embedded:read', 'sim-embedded:write'])
+  render(<DeviceDetail deviceId="d1" close={vi.fn()}/>)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '核实卡号' }))
+  expect(screen.getByText(/SN-002/)).toBeInTheDocument()
+  expect(changes).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '确认使用实报卡号' }))
+  await screen.findByText('设备上报')
+  expect(new Headers(changes[0].headers).get('X-Tenant-Id')).toBe('tenant-a')
+  expect(JSON.parse(String(changes[0].body))).toMatchObject({ action: 'ACCEPT', device_id: 'd1', previous_device_id: 'd2', previous_revision: 3, expected_revision: 1, iccid: card })
+})
+
+it('以独立详情打开本设备，默认显示报警记录，返回原入口', async () => {
+  mock()
+  const close = vi.fn()
+  render(<DeviceDetail deviceId="d1" close={close}/>)
+  const detail = await screen.findByRole('region', { name: '设备详情' })
+  expect(within(detail).getByRole('heading', { name: '基本信息' })).toBeInTheDocument()
+  expect(within(detail).getByRole('heading', { name: '设备监测值' })).toBeInTheDocument()
+  expect(within(detail).getByRole('tab', { name: '报警记录', selected: true })).toBeInTheDocument()
+  for (const label of ['故障记录', '事件记录', '在离线记录', '远程参数配置', '生命周期']) {
+    expect(within(detail).getByRole('tab', { name: label })).toBeInTheDocument()
+  }
+  await userEvent.setup().click(within(detail).getByRole('button', { name: '返回来源页面' }))
+  expect(close).toHaveBeenCalledOnce()
+})
 
 describe('P8新lazy lossless设备/关联报警wire', () => {
   it('四字段/深层safe whitelist、requested id/offset/asof同策略瞬间与binding，不从最新产品取名', () => { const result = readDeviceDetail(JSON.stringify({ ...detail({ schema: { password: 'private-schema' }, actor_id: 'private-actor', offline_policy: { ...epochPolicy, reason: 'private-reason' } }), extra: 'private-root' }), 'd1', 'tenant-a'); expect(Object.keys(result)).toEqual(['as_of', 'timezone', 'consumer', 'device']); expect(JSON.stringify(result)).not.toContain('private'); expect(result.device.product_name).toBe('保存旧产品名'); expect(result.device.revision).toBe(0); expect(readDeviceDetail(JSON.stringify(detail({ offline_policy: { ...epochPolicy, evaluated_at: '2026-10-25T12:20:00.123456+08:00' } })), 'd1', 'tenant-a').device.offline_policy.value).toBe(5) })
@@ -61,10 +99,10 @@ describe('P8 record-owner device detail', () => {
 
 describe('P8双端设备当前详情与独立关联', () => {
   it('无有效上报显示未激活；未绑定型号与未知电量保持明确', async () => {
-    mock(() => raw(detail({ product_id: null, product_version_id: null, product_name: null, version_number: null })), ['device:read'])
+    mock(url => /\/devices\/d1$/.test(url) ? raw(detail({ product_id: null, product_version_id: null, product_name: null, version_number: null })) : undefined, ['device:read'])
     render(<DeviceDetail deviceId="d1" close={() => {}}/>)
     await screen.findByText(/未绑定模板，不冒充/)
-    const dialog = within(screen.getByRole('dialog'))
+    const dialog = within(screen.getByRole('region', { name: '基本信息' }))
     expect(dialog.getAllByText('未激活')).toHaveLength(2)
     expect(dialog.queryByText('0%', { exact: true })).not.toBeInTheDocument()
   })
@@ -73,7 +111,7 @@ describe('P8双端设备当前详情与独立关联', () => {
     render(<DeviceDetail deviceId="d1" close={() => {}}/>)
     await screen.findByText('0.10000000000000000001%')
     expect(screen.getByText(/保存旧产品名 \/ 保存旧型号/)).toBeInTheDocument()
-    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls.some(call => /\/products(?:\/|[?])/.test(call[0]))).toBe(false)
   })
   it('alarm权仍须显式读取，device当前名称/地址/NORMAL不覆盖报警固有旧快照FIRE', async () => { const fetcher = mock(url => /\/devices\/d1$/.test(url) ? raw(detail({ physical_state: 'NORMAL', connectivity: 'ONLINE', last_message_at: time })) : undefined); render(<DeviceDetail deviceId="d1" close={() => {}}/>); const user = userEvent.setup(); await screen.findByText('当前详情名称', { selector: 'h2' }); expect(alarmCalls(fetcher)).toHaveLength(0); expect(screen.getAllByText('当前安装地址', { selector: 'dd' })).toHaveLength(1); await user.click(await relatedAlarmButton()); await screen.findByText('报警固有旧名称'); expect(screen.getByText('报警固有旧地址')).toBeInTheDocument(); expect(document.querySelector('[data-device-alarm-metric="alarm_total"]')).toHaveTextContent('1'); expect(screen.queryByRole('button', { name: /复核|history|查看详情|排队|领取/ })).not.toBeInTheDocument(); expect(fetcher.mock.calls.every(call => !call[1].method || call[1].method === 'GET')).toBe(true) })
   it('关联真实分页/所有页统计/沿applied，keyword百分号字面不拿当前设备名过滤', async () => { let delayed = false, resolveLate!: (value: Response) => void; const fetcher = mock(url => { if (!url.includes('/alarms?')) return undefined; const q = new URL(url, 'http://local').searchParams, p = Number(q.get('page')); if (p === 2 && delayed) return new Promise<Response>(resolve => { resolveLate = resolve }); return response(workbench({ page: p, size: 1, total: 2, items: [{ ...alarm, id: `alarm-page-${p}` }], filters: { ...emptyAlarmFilters, keyword: q.get('keyword') ?? '' }, metrics: { ...workbench().metrics, alarm_total: 2, unhandled: 2, unrecovered: 2 } })) }); render(<DeviceDetail deviceId="d1" close={() => {}}/>); const user = userEvent.setup(); await user.click(await relatedAlarmButton()); await waitFor(() => expect(document.querySelector('[data-device-alarm-id="alarm-page-1"]')).not.toBeNull()); expect(document.querySelector('[data-device-alarm-metric="alarm_total"]')).toHaveTextContent('2'); change('关联报警关键字', '%_字面'); expect(alarmCalls(fetcher)).toHaveLength(1); await user.click(screen.getByRole('button', { name: '下一页' })); await waitFor(() => expect(document.querySelector('[data-device-alarm-id="alarm-page-2"]')).not.toBeNull()); expect(new URL(alarmCalls(fetcher).at(-1)![0], 'http://local').searchParams.get('keyword')).toBeNull(); await user.click(screen.getByRole('button', { name: '查询关联报警' })); await waitFor(() => expect(new URL(alarmCalls(fetcher).at(-1)![0], 'http://local').searchParams.get('keyword')).toBe('%_字面')); expect(new URL(alarmCalls(fetcher).at(-1)![0], 'http://local').searchParams.has('size')).toBe(false); await screen.findByRole('button', { name: '下一页' }); delayed = true; await user.click(screen.getByRole('button', { name: '下一页' })); await waitFor(() => expect(resolveLate).toBeTypeOf('function')); const old = alarmCalls(fetcher).at(-1)!; change('关联报警关键字', '新的已应用条件'); await user.click(screen.getByRole('button', { name: '查询关联报警' })); await waitFor(() => expect(document.querySelector('[data-device-alarm-id="alarm-page-1"]')).not.toBeNull()); expect(old[1].signal.aborted).toBe(true); await act(async () => resolveLate(response(workbench({ page: 2, size: 1, total: 2, filters: { ...emptyAlarmFilters, keyword: '%_字面' }, items: [{ ...alarm, id: 'late-page-2', device_name: '迟到页不出现' }], metrics: { ...workbench().metrics, alarm_total: 2, unhandled: 2, unrecovered: 2 } })))); expect(screen.queryByText('迟到页不出现')).not.toBeInTheDocument() })
@@ -107,7 +145,19 @@ describe('设备资料编辑入口的确认与授权边界', () => {
 
 describe('P8只读生命周期/坏响应，不复用旧行或扩权', () => {
   it('刷新当前详情销毁关联结果/草稿/请求，重新确认后须再次明确读取', async () => { const fetcher = mock(); render(<DeviceDetail deviceId="d1" close={() => {}}/>); const user = userEvent.setup(); await user.click(await relatedAlarmButton()); await screen.findByText('报警固有旧名称'); change('关联报警关键字', '不保留草稿'); await user.click(screen.getByRole('button', { name: '刷新设备详情' })); expect(screen.queryByLabelText('关联报警关键字')).not.toBeInTheDocument(); await user.click(await relatedAlarmButton()); expect(screen.getByLabelText('关联报警关键字')).toHaveValue(''); expect(detailCalls(fetcher)).toHaveLength(2); expect(alarmCalls(fetcher)).toHaveLength(2) })
-  it('撤alarm读立即清子树/统计、重新授予不恢复隐藏结果或请求', async () => { const fetcher = mock(); render(<DeviceDetail deviceId="d1" close={() => {}}/>); const user = userEvent.setup(); await user.click(await relatedAlarmButton()); await screen.findByText('报警固有旧名称'); act(() => useSession.setState({ permissions: ['device:read'] })); expect(screen.queryByText('报警固有旧名称')).not.toBeInTheDocument(); expect(document.querySelector('[data-device-alarm-metric]')).toBeNull(); await user.click(await screen.findByRole('tab', { name: '关联报警' })); await screen.findByText(/缺独立alarm:read/); act(() => useSession.setState({ permissions: ['device:read', 'alarm:read'] })); await relatedAlarmButton(); expect(alarmCalls(fetcher)).toHaveLength(1); expect(document.querySelector('[data-device-alarm-metric]')).toBeNull() })
+  it('撤alarm读立即清子树，重新授予不恢复隐藏结果或请求', async () => {
+    const fetcher = mock()
+    render(<DeviceDetail deviceId="d1" close={() => {}}/>)
+    await userEvent.setup().click(await relatedAlarmButton())
+    await screen.findByText('报警固有旧名称')
+    act(() => useSession.setState({ permissions: ['device:read'] }))
+    await screen.findByText(/缺独立alarm:read/)
+    expect(screen.queryByText('报警固有旧名称')).not.toBeInTheDocument()
+    act(() => useSession.setState({ permissions: ['device:read', 'alarm:read'] }))
+    await relatedAlarmButton()
+    expect(alarmCalls(fetcher)).toHaveLength(1)
+    expect(screen.queryByText('报警固有旧名称')).not.toBeInTheDocument()
+  })
   it('device-only缺alarm不读，只有alarm缺device连详情也不读', () => { const fetcher = mock(undefined, ['alarm:read']); render(<DeviceDetail deviceId="d1" close={() => {}}/>); expect(fetcher).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog')).not.toBeInTheDocument() })
   it('对象A→B取消晚A，关闭清结果，晚GET不把A画进B', async () => { let resolve!: (value: Response) => void; const fetcher = mock(url => /\/devices\/d1$/.test(url) ? new Promise<Response>(r => { resolve = r }) : undefined); const view = render(<DeviceDetail deviceId="d1" close={() => {}}/>); await waitFor(() => expect(resolve).toBeTypeOf('function')); const old = detailCalls(fetcher)[0]; view.rerender(<DeviceDetail deviceId="d2" close={() => {}}/>); await waitFor(() => expect(document.querySelector('[data-device-detail-id="d2"]')).not.toBeNull()); expect(old[1].signal.aborted).toBe(true); await act(async () => resolve(raw(detail({ name: '迟到A不显示' })))); expect(screen.queryByText('迟到A不显示')).not.toBeInTheDocument(); view.rerender(<DeviceDetail deviceId={null} close={() => {}}/>); expect(document.querySelector('[data-device-detail-id]')).toBeNull() })
   it('切换单位筛选不改写已打开记录的归属；撤设备读才销毁当前与晚数据，不落浏览器cache', async () => { let resolve!: (value: Response) => void; const fetcher = mock(url => /\/devices\/d1$/.test(url) ? new Promise<Response>(r => { resolve = r }) : undefined); render(<DeviceDetail deviceId="d1" close={() => {}}/>); await waitFor(() => expect(resolve).toBeTypeOf('function')); const old = detailCalls(fetcher)[0]; act(() => useSession.getState().setScope(['tenant-b'], [], true)); expect(old[1].signal.aborted).toBe(false); expect((old[1].headers as Headers).get('X-Tenant-Id')).toBe('tenant-a'); expect(detailCalls(fetcher)).toHaveLength(1); act(() => useSession.setState({ permissions: [] })); expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); expect(old[1].signal.aborted).toBe(true); act(() => useSession.getState().clear()); await act(async () => resolve(raw(detail({ name: 'scope旧对象' })))); expect(screen.queryByText('scope旧对象')).not.toBeInTheDocument(); expect(localStorage.length + sessionStorage.length).toBe(0) })
@@ -115,92 +165,50 @@ describe('P8只读生命周期/坏响应，不复用旧行或扩权', () => {
   it('报警刷新错误/错设备/近整数metadata不补0/旧stats，当前设备独立保留', async () => { let calls = 0; const fetcher = mock(url => { if (!url.includes('/alarms?')) return undefined; return ++calls === 1 ? response(workbench()) : calls === 2 ? new Response(JSON.stringify(workbench()).replace('"unhandled":1', '"unhandled":0.9999999999999999999999')) : response({ code: 'FORBIDDEN', message: '关联读取已拒绝', request_id: 'related-403' }, 403) }); render(<DeviceDetail deviceId="d1" close={() => {}}/>); const user = userEvent.setup(); await user.click(await relatedAlarmButton()); await screen.findByText('报警固有旧名称'); await user.click(screen.getByRole('button', { name: '刷新关联报警' })); await screen.findByText(/DEVICE_DETAIL_UNCONFIRMED/); expect(screen.queryByText('报警固有旧名称')).not.toBeInTheDocument(); expect(document.querySelector('[data-device-alarm-metric]')).toBeNull(); expect(document.querySelector('[data-device-detail-id="d1"]')).not.toBeNull(); const token = useSession.getState().token; await user.click(screen.getByRole('button', { name: '刷新关联报警' })); await screen.findByText(/related-403/); expect(document.querySelector('[data-device-alarm-metric]')).toBeNull(); expect(screen.queryByText('报警固有旧名称')).not.toBeInTheDocument(); expect(useSession.getState().token).toBe(token); expect(fetcher.mock.calls.some(call => /history|review|notifications|source|parameters|products/.test(call[0]))).toBe(false) })
 })
 
-describe('本设备故障记录', () => {
-  const fault = { id: 'fault-one', tenant_id: 'tenant-a', device_id: 'd1', kind: 'FAULT', method: 'thing.event.faults', fault_code: 'LOW_BATTERY', fault_label: '电量过低', observed_at: null, received_at: null, created_at: time, source_message_at: null, source_time_field: null, source_fault_id: null, source_recovered: true, source_recovered_at: null, device_name: '当前详情名称', device_address: null, place_id: null, handling: { handled: false, note: '', revision: 0, updated_by: 'actor', updated_at: time } }
-  it('来源恢复、人工处置与未知时间分别展示，刷新失败清除旧故障', async () => {
+describe('本设备异常记录', () => {
+  const anomalyRow = { ...anomaly, tenant_id: 'tenant-a', device_id: 'd1', device_name: '当前详情名称', device_address: 'A区一层' }
+  it('同一设备异常展示类型、来源和各项时间，刷新失败清除旧结果', async () => {
     let calls = 0
-    mock(url => url.includes('/duty/device-faults/d1/events?') ? ++calls === 1 ? response({ items: [fault], total: 1, page: 1, size: 20 }) : response({ code: 'SERVICE_UNAVAILABLE', message: '本次故障查询失败' }, 503) : undefined, ['device:read'])
+    mock(url => url.includes('/duty/anomalies?') ? ++calls === 1 ? response({ items: [anomalyRow], total: 1, page: 1, size: 20 }) : response({ code: 'SERVICE_UNAVAILABLE', message: '本次异常查询失败' }, 503) : undefined, ['device:read'])
     render(<DeviceDetail deviceId="d1" close={() => {}}/>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('tab', { name: '故障记录' }))
     const panel = await screen.findByRole('region', { name: '本设备故障记录' })
-    await within(panel).findByText('电量过低')
-    expect(within(panel).getByText('来源已修复，恢复时间未提供')).toBeInTheDocument()
-    expect(within(panel).getByRole('cell', { name: '未处置' })).toBeInTheDocument()
-    expect(within(panel).getByText('观察时间未知')).toBeInTheDocument()
-    expect(within(panel).getByText('接收时间未知')).toBeInTheDocument()
+    expect((await within(panel).findAllByText('防拆报警')).length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText('设备上报').length).toBeGreaterThan(0)
+    expect(within(panel).getByText('当前异常')).toBeInTheDocument()
     await user.click(within(panel).getByRole('button', { name: '刷新本设备故障' }))
-    await within(panel).findByText(/本次故障查询失败/)
-    expect(within(panel).queryByText('电量过低')).not.toBeInTheDocument()
-    expect(within(panel).queryByText('本设备暂无故障记录')).not.toBeInTheDocument()
+    await within(panel).findByText(/本次异常查询失败/)
+    expect(within(panel).queryAllByText('防拆报警')).toHaveLength(0)
   })
-  it('拒绝另一设备、另一单位、重复记录和非布尔恢复状态，不把坏响应显示为本设备故障', async () => {
-    mock(undefined, ['device:read'])
-    for (const items of [[{ ...fault, device_id: 'd2' }], [{ ...fault, tenant_id: 'tenant-b' }], [fault, fault], [{ ...fault, source_recovered: 'false' }]]) {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items, total: items.length, page: 1, size: 20 })))
-      await expect(queryDeviceDetailFaultEvents('d1', 'tenant-a', 1, '', '', '')).rejects.toThrow()
-    }
-  })
-  it('故障时间草稿不改变分页条件，清空回到第一页并恢复未知时间记录', async () => {
+  it('时间方式与时间草稿不改变分页条件，应用后回第一页，清空恢复默认方式', async () => {
     mock(url => {
-      if (!url.includes('/duty/device-faults/d1/events?')) return undefined
-      const q = new URL(url, 'http://local').searchParams, page = Number(q.get('page')), bounded = q.has('from')
-      return response({ items: [{ ...fault, id: bounded ? `bounded-${page}` : 'untimed-fault', observed_at: bounded ? '2026-10-25T04:20:00Z' : null }], total: 2, page, size: 1 })
+      if (!url.includes('/duty/anomalies?')) return undefined
+      const q = new URL(url, 'http://local').searchParams, page = Number(q.get('page')), mode = q.get('mode'), bounded = q.get('from')
+      const id = `${mode}-${bounded ? 'bounded' : 'all'}-${page}`
+      return response({ items: [{ ...anomalyRow, id, type_label: id }], total: 2, page, size: 1 })
     }, ['device:read'])
     render(<DeviceDetail deviceId="d1" close={() => {}}/>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole('tab', { name: '故障记录' }))
     const panel = await screen.findByRole('region', { name: '本设备故障记录' })
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="untimed-fault"]')).not.toBeNull())
+    expect((await within(panel).findAllByText('EXISTS-all-1')).length).toBeGreaterThan(0)
+    await user.selectOptions(within(panel).getByLabelText('时间筛选方式'), 'NEW')
+    await user.click(within(panel).getByRole('button', { name: '下一页' }))
+    expect((await within(panel).findAllByText('EXISTS-all-2')).length).toBeGreaterThan(0)
     change('故障开始时间（北京时间，含）', '2026-10-25T12:00:00')
-    change('故障结束时间（北京时间，不含）', '2026-10-25T13:00:00')
     await user.click(within(panel).getByRole('button', { name: '查询故障记录' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="bounded-1"]')).not.toBeNull())
-    change('故障开始时间（北京时间，含）', '2027-10-25T12:00:00')
-    await user.click(within(panel).getByRole('button', { name: '下一页' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="bounded-2"]')).not.toBeNull())
+    expect((await within(panel).findAllByText('NEW-bounded-1')).length).toBeGreaterThan(0)
     await user.click(within(panel).getByRole('button', { name: '清空故障条件' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="untimed-fault"]')).not.toBeNull())
+    expect((await within(panel).findAllByText('EXISTS-all-1')).length).toBeGreaterThan(0)
+    expect(within(panel).getByLabelText('时间筛选方式')).toHaveValue('EXISTS')
     expect(within(panel).getByRole('button', { name: '上一页' })).toBeDisabled()
   })
-  it('有界故障查询拒绝未知来源时间及半开区间外的成功响应', async () => {
+  it('异常查询拒绝未知来源判定或非法时间依据的成功响应', async () => {
     mock(undefined, ['device:read'])
-    const from = '2026-10-25T04:20:00.123456Z', to = '2026-10-25T04:20:00.123457Z'
-    for (const observed_at of [null, '2026-10-25T04:20:00.123455Z', to]) {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [{ ...fault, observed_at }], total: 1, page: 1, size: 20 })))
-      await expect(queryDeviceDetailFaultEvents('d1', 'tenant-a', 1, from, to, '')).rejects.toThrow()
-    }
-  })
-  it('处置草稿不影响翻页，应用后重回第一页且清空恢复全部状态', async () => {
-    mock(url => {
-      if (!url.includes('/duty/device-faults/d1/events?')) return undefined
-      const q = new URL(url, 'http://local').searchParams, page = Number(q.get('page')), state = q.get('handling_state')
-      const handling = state === 'UNRECORDED' ? null : { ...fault.handling, handled: state === 'HANDLED' }
-      return response({ items: [{ ...fault, id: `${state || 'ALL'}-${page}`, handling }], total: 2, page, size: 1 })
-    }, ['device:read'])
-    render(<DeviceDetail deviceId="d1" close={() => {}}/>)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('tab', { name: '故障记录' }))
-    const panel = await screen.findByRole('region', { name: '本设备故障记录' })
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="ALL-1"]')).not.toBeNull())
-    await user.selectOptions(within(panel).getByLabelText('故障本地处置状态'), 'HANDLED')
-    await user.click(within(panel).getByRole('button', { name: '查询故障记录' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="HANDLED-1"]')).not.toBeNull())
-    await user.selectOptions(within(panel).getByLabelText('故障本地处置状态'), 'UNRECORDED')
-    await user.click(within(panel).getByRole('button', { name: '下一页' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="HANDLED-2"]')).not.toBeNull())
-    await user.click(within(panel).getByRole('button', { name: '查询故障记录' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="UNRECORDED-1"]')).not.toBeNull())
-    expect(within(panel).getByRole('button', { name: '上一页' })).toBeDisabled()
-    await user.click(within(panel).getByRole('button', { name: '清空故障条件' }))
-    await waitFor(() => expect(panel.querySelector('[data-device-fault-id="ALL-1"]')).not.toBeNull())
-    expect(within(panel).getByLabelText('故障本地处置状态')).toHaveValue('')
-  })
-  it('处置筛选拒绝状态不匹配的成功响应，不把未记录当未处置', async () => {
-    mock(undefined, ['device:read'])
-    for (const [state, handling] of [['UNRECORDED', fault.handling], ['UNHANDLED', null], ['HANDLED', fault.handling]] as const) {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [{ ...fault, handling }], total: 1, page: 1, size: 20 })))
-      await expect(queryDeviceDetailFaultEvents('d1', 'tenant-a', 1, '', '', state)).rejects.toThrow()
+    for (const bad of [{ ...anomalyRow, origin: 'GUESS' }, { ...anomalyRow, first_time_basis: 'GUESS' }, { ...anomalyRow, occurrence_count: -1 }]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ items: [bad], total: 1, page: 1, size: 20 })))
+      await expect(queryAnomalies(1, { device_id: 'd1' }, undefined, 'tenant-a')).rejects.toThrow()
     }
   })
 })

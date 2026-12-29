@@ -1,6 +1,7 @@
 package com.fireplatform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 
@@ -135,6 +136,10 @@ class PaymentLifecycleIntegrationTest {
             new NotificationResourceInputs.OrderCreate("ORGANIZATION", TENANT, "SMS", 10L), "127.0.0.1", "request-order");
     }
 
+    private void setPricing() {
+        resources.updatePricing(actor, TENANT, new NotificationResourceInputs.Pricing(10L, 20L, resources.pricing().revision()), "request-pricing");
+    }
+
     private static Map<String, String> callback(String outTradeNo, long amount, String transactionId, String signerKey,
                                                 String mchId, String appId) {
         var params = new TreeMap<String, String>();
@@ -170,6 +175,13 @@ class PaymentLifecycleIntegrationTest {
         assertThat(accepted.acknowledged()).isTrue();
         assertThat(accepted.code()).isEqualTo("PAID");
         assertThat(smsTotal(order.accountId())).isEqualTo(10L);
+        var paidOrder = resources.order(TENANT, order.id());
+        assertThat(paidOrder.rechargeSource()).isEqualTo("PLATFORM");
+        assertThat(paidOrder.rechargeKind()).isEqualTo("WECHAT");
+        assertThat(paidOrder.paymentEvidence()).isEqualTo("WECHAT_PAID");
+        assertThat(paidOrder.targetType()).isEqualTo("ORGANIZATION");
+        assertThat(paidOrder.targetPath()).isEqualTo("支付测试单位");
+        assertThat(paidOrder.createdByUsername()).isEqualTo(ACTOR_ID);
 
         var duplicate = payments.acceptCallback(callback(order.outTradeNo(), order.amountCents(), "wx-tx-1", KEY1, MCH, APP_ID));
         assertThat(duplicate.acknowledged()).isTrue();
@@ -242,6 +254,113 @@ class PaymentLifecycleIntegrationTest {
         var replay = reconciliation.run(actor, "bill-key-1", new PaymentReconciliationInputs.Run(billDate), "request-bill");
         assertThat(replay.run().id()).isEqualTo(run.run().id());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_reconciliation_runs", Long.class)).isEqualTo(1L);
+    }
+
+    @Test
+    void simulatedRechargeUsesOrderTableWithoutWechatReceiptAndIsExcludedFromReconciliation() {
+        setPricing();
+        var first = resources.recharge(actor, TENANT, "sim-recharge-1",
+            new NotificationResourceInputs.Recharge("ORGANIZATION", TENANT, "SMS", 10L, "旧平台余额迁入"), "request-sim");
+        assertThat(first.smsTotal()).isEqualTo(10L);
+        var replay = resources.recharge(actor, TENANT, "sim-recharge-1",
+            new NotificationResourceInputs.Recharge("ORGANIZATION", TENANT, "SMS", 10L, "旧平台余额迁入"), "request-sim");
+        assertThat(replay.smsTotal()).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_orders", Long.class)).isEqualTo(1L);
+        var order = resources.order(TENANT, jdbc.queryForObject("SELECT id FROM notification_resource_orders", String.class));
+        assertThat(order.rechargeSource()).isEqualTo("PLATFORM");
+        assertThat(order.rechargeKind()).isEqualTo("SIMULATED");
+        assertThat(order.status()).isEqualTo("PAID");
+        assertThat(order.paymentState()).isEqualTo("SIMULATED");
+        assertThat(order.paymentEvidence()).isEqualTo("SIMULATED");
+        assertThat(order.outTradeNo()).isNull();
+        assertThat(order.transactionIdMasked()).isNull();
+        assertThat(order.amountCents()).isEqualTo(100L);
+        assertThat(order.targetType()).isEqualTo("ORGANIZATION");
+        assertThat(order.targetId()).isEqualTo(TENANT);
+        assertThat(order.targetName()).isEqualTo("支付测试单位");
+        assertThat(order.targetPath()).isEqualTo("支付测试单位");
+        assertThat(order.createdByUsername()).isEqualTo(ACTOR_ID);
+        assertThat(order.createdByName()).isEqualTo("支付测试");
+        assertThat(order.reference()).isEqualTo("旧平台余额迁入");
+        var stored = jdbc.queryForMap("SELECT * FROM notification_resource_orders WHERE id=?", order.id());
+        assertThat(stored.get("payment_provider")).isNull();
+        assertThat(stored.get("paid_amount_cents")).isNull();
+        assertThat(stored.get("transaction_id")).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='RECHARGE'", Long.class)).isEqualTo(1L);
+        var ledger = jdbc.queryForMap("SELECT * FROM notification_resource_ledger WHERE kind='RECHARGE'");
+        assertThat(ledger.get("source")).isEqualTo("ADMIN");
+        assertThat(ledger.get("order_id")).isEqualTo(order.id());
+        assertThat(ledger.get("reference")).isEqualTo("旧平台余额迁入");
+        assertThat(ledger.get("operator")).isEqualTo(ACTOR_ID);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_paid_transactions", Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='NOTIFICATION_RESOURCE_RECHARGE' AND target_id=?", Long.class, order.id())).isEqualTo(1L);
+
+        configure(KEY1, 0L);
+        String billDate = LocalDate.now(BEIJING).minusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE);
+        jdbc.update("UPDATE notification_resource_orders SET created_at=?,paid_at=? WHERE id=?",
+            LocalDate.now(BEIJING).minusDays(1).atTime(12, 0).atZone(BEIJING).toOffsetDateTime(), LocalDate.now(BEIJING).minusDays(1).atTime(12, 0).atZone(BEIJING).toOffsetDateTime(), order.id());
+        BILL.set(billHeader() + billRow("2026-11-11 12:00:00", "EXTERNAL-SIM", "wx-external-sim", "1.00") + "\n"
+            + "总交易单数,应结订单总金额,退款总金额,充值券退款总金额,手续费总金额,订单总金额,申请退款总金额\n`1,1.00,0.00,0.00,0.00,1.00,0.00\n");
+        var run = reconciliation.run(actor, "sim-reconcile", new PaymentReconciliationInputs.Run(billDate), "request-bill");
+        assertThat(run.run().localOrders()).isZero();
+        assertThat(run.differences()).extracting(PaymentReconciliationService.Difference::kind).doesNotContain("MISSING_BILL_ROW");
+        assertThat(smsTotal(order.accountId())).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_paid_transactions", Long.class)).isZero();
+    }
+
+    @Test
+    void historicalManualConfirmationStaysUnverifiedAndLateCallbackLinksWithoutDoubleCredit() {
+        setPricing();
+        configure(KEY1, 0L);
+        var order = newOrder("manual-order-key");
+        var confirmed = resources.confirmOrder(actor, TENANT, order.id(), "线下凭证", "request-confirm");
+        assertThat(confirmed.status()).isEqualTo("PAID");
+        assertThat(confirmed.paymentState()).isEqualTo("MANUAL_CONFIRMED");
+        assertThat(confirmed.paymentEvidence()).isEqualTo("HISTORICAL_UNVERIFIED");
+        assertThat(confirmed.transactionIdMasked()).isNull();
+        long total = smsTotal(order.accountId());
+        assertThat(total).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='RECHARGE' AND order_id=?", Long.class, order.id())).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT operator FROM notification_resource_ledger WHERE kind='RECHARGE' AND order_id=?", String.class, order.id())).isEqualTo(ACTOR_ID);
+        var again = resources.confirmOrder(actor, TENANT, order.id(), "重复", "request-confirm");
+        assertThat(again.paymentState()).isEqualTo("MANUAL_CONFIRMED");
+        assertThat(smsTotal(order.accountId())).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='RECHARGE' AND order_id=?", Long.class, order.id())).isEqualTo(1L);
+
+        // A matched bill row cannot turn a manual confirmation into verified WeChat payment.
+        String billDate = LocalDate.now(BEIJING).minusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE);
+        jdbc.update("UPDATE notification_resource_orders SET created_at=?,paid_at=? WHERE id=?",
+            LocalDate.now(BEIJING).minusDays(1).atTime(12, 0).atZone(BEIJING).toOffsetDateTime(), LocalDate.now(BEIJING).minusDays(1).atTime(12, 0).atZone(BEIJING).toOffsetDateTime(), order.id());
+        BILL.set(billHeader() + billRow("2026-11-11 12:00:00", order.outTradeNo(), "wx-bill-manual", "1.00") + "\n"
+            + "总交易单数,应结订单总金额,退款总金额,充值券退款总金额,手续费总金额,订单总金额,申请退款总金额\n`1,1.00,0.00,0.00,0.00,1.00,0.00\n");
+        var run = reconciliation.run(actor, "bill-manual", new PaymentReconciliationInputs.Run(billDate), "request-bill");
+        assertThat(run.differences()).extracting(PaymentReconciliationService.Difference::kind)
+            .contains("HISTORICAL_MISSING_EVIDENCE");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_paid_transactions", Long.class)).isZero();
+
+        var linked = payments.acceptCallback(callback(order.outTradeNo(), order.amountCents(), "wx-late-manual", KEY1, MCH, APP_ID));
+        assertThat(linked.acknowledged()).isTrue();
+        assertThat(linked.code()).isEqualTo("LINKED_EXISTING_PAYMENT");
+        assertThat(smsTotal(order.accountId())).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='RECHARGE' AND order_id=?", Long.class, order.id())).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_paid_transactions", Long.class)).isZero();
+        assertThat(resources.order(TENANT, order.id()).paymentEvidence()).isEqualTo("WECHAT_PAID");
+    }
+
+    @Test
+    void simulatedOrderRejectsManualConfirmAndWechatQueryClose() {
+        setPricing();
+        resources.recharge(actor, TENANT, "sim-order-actions",
+            new NotificationResourceInputs.Recharge("ORGANIZATION", TENANT, "VOICE", 3L, null), "request-sim");
+        String orderId = jdbc.queryForObject("SELECT id FROM notification_resource_orders WHERE recharge_kind='SIMULATED'", String.class);
+        assertThatThrownBy(() -> resources.confirmOrder(actor, TENANT, orderId, "manual", "request-confirm"))
+            .hasMessageContaining("模拟充值");
+        var query = payments.query(actor, TENANT, orderId, "request-query");
+        assertThat(query.outcome()).isEqualTo("NOT_APPLICABLE");
+        var close = payments.close(actor, TENANT, orderId, "request-close");
+        assertThat(close.outcome()).isEqualTo("NOT_APPLICABLE");
+        assertThat(smsTotal(jdbc.queryForObject("SELECT account_id FROM notification_resource_orders WHERE id=?", String.class, orderId))).isZero();
+        assertThat(jdbc.queryForObject("SELECT voice_total FROM notification_resource_accounts WHERE owner_type='ORGANIZATION' AND owner_id=?", Long.class, TENANT)).isEqualTo(3L);
     }
 
     private static String billHeader() {

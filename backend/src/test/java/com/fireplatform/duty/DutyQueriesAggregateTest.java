@@ -27,7 +27,9 @@ class DutyQueriesAggregateTest {
         ScopeFilter scope = mock(ScopeFilter.class);
         when(access.predicate("actor", "e.tenant_id", "e.device_id"))
             .thenReturn(new DeviceAccessScope.Filter("1=1", List.of()));
-        when(scope.alarmDevices("e", List.of(), List.of()))
+        when(access.historicalPredicate("actor", "e.tenant_id", "e.device_id", "e.place_id"))
+            .thenReturn(new DeviceAccessScope.Filter("1=1", List.of()));
+        when(scope.historyEvents(eq("e"), any()))
             .thenReturn(new ScopeFilter.Clause("1=1", List.of()));
         doReturn(1L).when(jdbc).queryForObject(anyString(), eq(Long.class), any(Object[].class));
 

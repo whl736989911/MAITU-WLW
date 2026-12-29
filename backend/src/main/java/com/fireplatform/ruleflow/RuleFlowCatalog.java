@@ -8,7 +8,7 @@ import java.util.Set;
 public final class RuleFlowCatalog {
     private RuleFlowCatalog() { }
 
-    public static final Set<String> EVENT_SCOPES = Set.of("FIRE", "FAULT");
+    public static final Set<String> EVENT_SCOPES = Set.of("FIRE");
     public static final List<String> ANNOTATION_FIELDS = List.of("zone", "position", "eventSource", "time", "eventType");
     /** Exactly the event codes the existing resource-linkage consumer accepts; never a free-form code. */
     public static final List<String> LINKAGE_EVENT_CODES = List.of("FIRE", "200002", "200001", "200014", "200070", "200013", "200017", "200087", "200109", "200040");
@@ -64,8 +64,8 @@ public final class RuleFlowCatalog {
             "写入报警基础配置的订阅排除项；火灾事件不允许被排除。",
             "消费方：报警基础配置 subscriptions。"),
         new RuleFlowModels.NodeType(FAULT, "故障处理", "POLICY", "POLICY", false, 0, 1, true,
-            "写入故障语音播报与本地静音间隔，并决定是否生成故障通知规则。",
-            "消费方：报警基础配置 voiceBroadcast/silenceIntervals、通知规则 FAULT。"),
+            "写入平台本地故障播报与静音间隔，不向外部发送。",
+            "消费方：报警基础配置 voiceBroadcast/silenceIntervals。"),
         new RuleFlowModels.NodeType(ANNOTATE, "播报注释", "POLICY", "POLICY", false, 0, 2, true,
             "选择本地语音播报包含的字段；不改变报警事实。",
             "消费方：报警基础配置 voiceBroadcast 字段列表。"),

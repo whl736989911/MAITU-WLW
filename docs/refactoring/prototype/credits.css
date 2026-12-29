@@ -1,0 +1,121 @@
+/* 资源余额与模拟充值模块；仅作用于 #credits / .credits-* 与抽屉里的 .credits-form。 */
+#credits {display:flex;flex-direction:column;gap:16px;min-width:0}
+.credits .panel {padding:18px 20px}
+.credits h2 {font-size:19px;line-height:1.35}
+.credits h3 {font-size:15px;line-height:1.45}
+.credits p {margin:0}
+.credits .sub {margin-top:4px;font-size:13px;line-height:1.65;color:var(--muted,#536878)}
+.credits-note {margin-top:9px;font-size:13px;line-height:1.65;color:var(--muted,#536878);overflow-wrap:anywhere}
+.credits-okline {margin-top:11px;padding:8px 11px;border-radius:6px;background:#f1f8f4;color:#236b34;font-size:13px;line-height:1.6}
+.credits-low-banner {margin-top:12px;padding:10px 12px;border-left:3px solid var(--amber,#8d5100);border-radius:0 8px 8px 0;background:#fff8e8;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.credits-low-banner strong {display:block;color:#7a4700;font-size:13px}
+.credits-low-banner ul {margin:4px 0 0;padding-left:18px}
+.credits-low-banner small {display:block;margin-top:5px;color:var(--muted,#536878);font-size:12px;line-height:1.6}
+
+/* ---------- 账户列表 ---------- */
+.credits-unit-head {align-items:flex-start;gap:10px}
+.credits-rows {display:flex;flex-direction:column;margin-top:12px;min-width:0}
+.credits-row {display:grid;grid-template-columns:minmax(150px,1.55fr) minmax(118px,1fr) minmax(112px,.95fr) auto;gap:7px 12px;align-items:center;padding:9px 0;border-top:1px solid var(--line,#d9e2e7);font-size:13px;line-height:1.5}
+.credits-row--head {padding:5px 7px;border-top:0;border-bottom:1px solid var(--line,#d9e2e7);border-radius:5px 5px 0 0;background:#f5f8f9;color:var(--muted,#536878);font-size:12px;font-weight:600}
+.credits-row--head + .credits-row {border-top:0}
+.credits-name {min-width:0;overflow-wrap:anywhere}
+.credits-name b {font-weight:600}
+.credits-name small {display:block;margin-top:1px;color:var(--muted,#536878);font-size:12px;line-height:1.5}
+.credits-channel {min-width:0;font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
+.credits-cell {display:flex;flex-wrap:wrap;gap:1px 8px;align-items:baseline}
+.credits-cell span:first-child {color:var(--muted,#536878)}
+.credits-cell span:last-child {color:var(--ink,#172f40);font-weight:600}
+.credits-missing {color:var(--muted,#536878);font-size:12.5px}
+.credits-action {justify-self:end}
+.credits-btn {min-height:34px;padding:4px 10px;font-size:13px;line-height:1.35;white-space:nowrap}
+.credits-rule .credits-btn {min-height:40px;padding:6px 13px}
+.credits-group {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;margin-top:2px;padding:11px 4px 3px;border-top:1px solid var(--line,#d9e2e7)}
+.credits-group b {font-size:13px;color:var(--ink,#172f40);overflow-wrap:anywhere}
+.credits-group small {color:var(--muted,#536878);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+
+/* ---------- 扣费设置与路径预览 ---------- */
+.credits-rules .sub {margin-top:5px}
+.credits-rule {margin-top:12px;padding:12px;border:1px solid var(--line,#d9e2e7);border-radius:8px;background:var(--paper,#fff)}
+.credits-rule-head {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 8px}
+.credits-rule-fields {display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:9px}
+.credits .credits-rule-fields label {display:flex;flex:1 1 220px;flex-direction:column;align-items:stretch;gap:4px;min-width:0;margin:0;padding:0;color:var(--muted,#536878);font-size:12px;font-weight:600;line-height:1.5;cursor:auto}
+.credits .credits-rule-fields select {display:block;width:100%;min-height:40px;height:auto;margin:0;padding:7px 9px;border:1px solid var(--line,#b8c8d3);border-radius:6px;background:var(--paper,#fff);color:var(--ink,#172f40);font:inherit;font-size:13px;font-weight:400;cursor:pointer}
+.credits .credits-rule-fields .credits-check {flex:0 1 auto;flex-direction:row;align-items:center;gap:7px;min-height:40px;padding:0 2px;color:var(--ink,#172f40);font-size:13px;font-weight:400;cursor:pointer}
+.credits .credits-rule-fields .credits-check input {display:inline-block;flex:none;width:17px;min-height:17px;height:17px;margin:0;padding:0;accent-color:var(--accent,#006c60)}
+.credits-price-line {margin-top:8px;color:var(--muted,#536878);font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.credits-subhead {margin-top:16px;padding-top:12px;border-top:1px solid var(--line,#d9e2e7)}
+.credits-paths {list-style:none;margin:6px 0 0;padding:0}
+.credits-path-item {padding:10px 0;border-top:1px solid var(--line,#d9e2e7);font-size:13px;line-height:1.6}
+.credits-path-item:first-child {border-top:0}
+.credits-path-head {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:1px 10px}
+.credits-path-head b {font-weight:600;overflow-wrap:anywhere}
+.credits-path-head small {color:var(--muted,#536878);font-size:12px;overflow-wrap:anywhere}
+.credits-path-row {display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:5px}
+.credits-chain {display:flex;flex:1 1 180px;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;color:var(--muted,#536878)}
+.credits-chain--off {flex-basis:auto;font-size:12px}
+.credits-node {display:inline-block;padding:0 5px;border-radius:4px;background:#eef6f4;color:var(--ink,#172f40);font-size:12px;line-height:1.75;overflow-wrap:anywhere}
+.credits-node--off,.credits-node--skip {background:#f3f5f7;color:var(--muted,#536878)}
+.credits-arrow {color:var(--muted,#536878);font-size:12px}
+.credits-total {flex:0 1 auto;color:var(--muted,#536878);font-size:12px;line-height:1.7}
+.credits-total b {color:var(--ink,#172f40);font-size:13px}
+.credits-tag {display:inline-block;padding:1px 7px;border-radius:99px;background:#eef6f4;color:var(--accent,#006c60);font-size:12px;font-weight:600;line-height:1.65;white-space:nowrap}
+.credits-tag--ok {background:#eaf5ec;color:#236b34}
+.credits-tag--user {background:#edf2fb;color:#2d4f99}
+.credits-tag--platform {background:#eef6f4;color:var(--accent,#006c60)}
+.credits-status {display:inline-block;padding:1px 6px;border-radius:99px;background:#eef6f4;color:var(--accent,#006c60);font-size:11.5px;font-weight:600;line-height:1.65;white-space:nowrap}
+.credits-status--low {background:#fff1d6;color:var(--amber,#8d5100)}
+.credits-status--ok {background:#eaf5ec;color:#236b34}
+.credits-status--off {background:#f1f4f6;color:var(--muted,#536878)}
+
+/* ---------- 充值记录与流水 ---------- */
+.credits-records h3 {display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:16px;padding-bottom:6px;border-bottom:1px solid var(--line,#d9e2e7)}
+.credits-records h3 small {color:var(--muted,#536878);font-size:12px;font-weight:400}
+.credits-list {list-style:none;margin:0;padding:0}
+.credits-record,.credits-flow {padding:10px 0;border-bottom:1px solid var(--line,#d9e2e7);font-size:13px;line-height:1.6}
+.credits-record:last-child,.credits-flow:last-child {padding-bottom:0;border-bottom:0}
+.credits-record-top {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px}
+.credits-record-top time {color:var(--muted,#536878);font-size:12px;white-space:nowrap}
+.credits-tags {display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
+.credits-target {margin-top:4px;overflow-wrap:anywhere}
+.credits-target b {font-weight:600}
+.credits-target small {display:block;color:var(--muted,#536878);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.credits-record-nums {margin-top:3px;overflow-wrap:anywhere}
+.credits-record-nums b {font-weight:600;font-variant-numeric:tabular-nums}
+.credits-record-meta {display:block;margin-top:3px;color:var(--muted,#536878);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.credits-note-inline {margin-top:3px;color:var(--muted,#536878);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.credits-flow-main {margin-top:3px;overflow-wrap:anywhere}
+.credits-delta {font-family:Consolas,'Courier New',monospace;font-size:14px;font-weight:700}
+.credits-delta--plus {color:var(--accent,#006c60)}
+.credits-delta--minus {color:var(--amber,#8d5100)}
+.credits-empty {margin:0;padding:14px 8px;color:var(--muted,#536878);font-size:13px;line-height:1.65;text-align:center}
+.credits-empty--left {padding:8px 4px;text-align:left}
+
+/* ---------- 模拟充值抽屉 ---------- */
+#popup .credits-form {display:flex;flex-direction:column;gap:0;margin-top:16px;font-size:14px;line-height:1.6;min-width:0}
+#popup .credits-form label {display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:10px 0 0;padding:0;color:var(--ink,#172f40);font-weight:600;cursor:auto}
+#popup .credits-form select,#popup .credits-form input {display:block;width:100%;min-height:42px;height:auto;margin:0;padding:8px 10px;border:1px solid var(--line,#b8c8d3);border-radius:6px;background:var(--paper,#fff);color:var(--ink,#172f40);font:inherit;font-weight:400;cursor:auto}
+#popup .credits-form select {cursor:pointer}
+#popup .credits-form input[type=number] {font-variant-numeric:tabular-nums}
+#popup .credits-form .credits-form-hint {margin:4px 0 0;color:var(--muted,#536878);font-size:12px;font-weight:400;line-height:1.65;overflow-wrap:anywhere}
+#popup .credits-form .credits-preview {margin:10px 0 0;padding:8px 10px;border-left:3px solid var(--accent,#006c60);border-radius:0 6px 6px 0;background:#eef6f4;color:var(--ink,#172f40);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+#popup .credits-form .warn {margin:8px 0 0;color:var(--red,#a52d21);font-size:13px;line-height:1.55}
+#popup .credits-form .warn:empty {display:none}
+#popup .credits-form > button.primary {width:100%;min-height:46px;margin-top:14px}
+#popup .credits-form :is(select,input,button):focus-visible {outline:3px solid var(--accent,#138ddd);outline-offset:1px}
+
+@media(max-width:680px){
+  .credits .panel {padding:15px 14px}
+  .credits-row {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;align-items:start;padding:10px 0}
+  .credits-row--head {display:none}
+  .credits-row > .credits-name {grid-column:1 / -1}
+  .credits-row > .credits-channel {display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 3px}
+  .credits-row > .credits-channel::before {content:attr(data-label) '：';color:var(--muted,#536878)}
+  .credits-row > .credits-action {justify-self:end;align-self:center}
+  .credits-btn {min-height:40px;padding:5px 11px}
+  .credits .credits-rule-fields label {flex-basis:100%}
+  .credits .credits-rule-fields .credits-check {flex-basis:100%}
+  .credits .credits-rule-fields .credits-btn {width:100%}
+  .credits-path-row {align-items:flex-start}
+  .credits-total {flex-basis:100%}
+  .credits-group {padding-top:10px}
+}

@@ -78,12 +78,14 @@ public class TopologyController {
                                          @RequestParam(required = false) String gateway_id,
                                          @RequestParam(required = false) String keyword,
                                          @RequestParam(required = false) String child_kind,
+                                         @RequestParam(required = false) String device_id,
                                          @RequestParam(required = false) String state,
                                          HttpServletRequest request) {
         var actor = security.require(request, "topology:read", audience);
-        only(request, PAGE_PARAMS);
+        only(request, Set.of("page","size","keyword","gateway_id","child_kind","state","device_id",
+            "scope_selected","scope_tenant_ids","scope_place_ids"));
         return queries.links(actor.user().id(), security.tenant(request), security.readSelection(request),
-            gateway_id, keyword, child_kind, state, page, size);
+            gateway_id, keyword, child_kind, state, device_id, page, size);
     }
 
     @PostMapping(WRITE + "/gateways")

@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Empty, ErrorNotice, Loading, PageHeading, Pager } from '@/components/common'
-import { PageHelp } from '@/components/page-tools'
+import { SystemCapacityPanel } from '@/components/system-capacity'
+import { dateTime } from '@/lib/format'
 
 const PAGE = 'releases-migrations'
 const PAGE_SIZE = 20
@@ -24,19 +25,27 @@ export function PlatformOperationsPage() {
 function Content() {
   const [page, setPage] = useState(1)
   const overview = useResource('platform-operations-overview', signal => platformOperationsApi.overview(signal), true)
-  const schema = useResource(`platform-operations-schema:${page}`, signal => platformOperationsApi.schema(page, PAGE_SIZE, signal), true)
+  const [expanded, setExpanded] = useState(false)
+  const schema = useResource(`platform-operations-schema:${page}`, signal => platformOperationsApi.schema(page, PAGE_SIZE, signal), expanded)
   const data = overview.data, history = schema.data
-  function refresh() { overview.refresh(); schema.refresh() }
-  return <section className="replica-page" aria-label="平台运维证据">
-    <PageHeading eyebrow="系统管理 / 平台运维" title="平台运维证据" description="只读展示当前部署身份、真实 Flyway 历史、显式健康状态与受控证据清单。">
-      <PageHelp title="运维证据边界"><div className="form-stack">
-        <p>本页只读，不提供备份、恢复、重启、删除、后端shell或任意文件/URL读取。备份/恢复/迁移成功只来自根受控脚本写入的固定证据目录，不由本页执行或推断。</p>
-        <p>未配置证据目录或未提供清单时显示空状态；清单格式、大小、路径或跨字段一致性不符合合同时整体失败关闭，不展示部分成功。</p>
-        <p>健康状态区分已配置、已关闭和未知；“已配置”不证明厂商连通、通知送达或备份可恢复。Flyway 只读取真实历史表，不推断 classpath 待执行项。</p>
-      </div></PageHelp>
-      <Button type="button" variant="outline" onClick={refresh}>刷新运维证据</Button>
+  const backup = data?.evidence.manifest?.backup
+  return <section className="replica-page" aria-label="系统信息">
+    <PageHeading eyebrow="系统设置" title="系统信息" description="运行状态与资源占用。配置启用不代表外部服务连通。">
+      <Button variant="outline" onClick={() => { overview.refresh(); if (expanded) schema.refresh() }}>刷新平台状态</Button>
     </PageHeading>
-    {overview.loading ? <Loading/> : overview.error != null ? <ErrorNotice error={overview.error} retry={overview.refresh}/> : !data ? <Empty title="运维状态尚未确认"/> : <>
+    {overview.loading ? <Loading/> : overview.error != null ? <ErrorNotice error={overview.error} retry={overview.refresh}/> : data && <>
+      <section className="dashboard-stat-strip" aria-label="平台状态">
+        <div><span>系统版本</span><strong>{data.deployment.identity_status === 'PROVIDED' ? data.deployment.release_id : '未确认'}</strong></div>
+        <div><span>应用已运行</span><strong>{formatUptime(data.deployment.uptime_seconds)}</strong></div>
+        <div><span>最近核实成功备份</span><strong>{backup?.status === 'VERIFIED' && backup.completed_at ? dateTime(backup.completed_at) : '未知'}</strong></div>
+        <div><span>恢复验证</span><strong>{data.evidence.manifest?.restore.status === 'VERIFIED' ? '已核实' : '未核实'}</strong></div>
+      </section>
+      <HealthTable checks={data.health.filter(check => !['release_identity','operations_evidence','schema'].includes(check.name))}/>
+    </>}
+    <SystemCapacityPanel/>
+    {data && <details className="secondary-controls" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>技术核查 · 部署、迁移与备份证据</summary>
+      {expanded && <>
       <section className="dashboard-stat-strip" aria-label="部署摘要">
         <div><span>发布标识</span><strong style={{ overflowWrap: 'anywhere' }}>{data.deployment.release_id ?? '未提供'}</strong></div>
         <div><span>构建 SHA-256</span><strong style={{ overflowWrap: 'anywhere' }}>{data.deployment.artifact_sha256 ?? '未提供'}</strong></div>
@@ -50,7 +59,7 @@ function Content() {
 
       <section className="duty-ops-grid">
         <Card><CardContent><h2>部署与构建身份</h2><DeploymentBlock deployment={data.deployment}/></CardContent></Card>
-        <Card><CardContent><h2>实时健康状态</h2><HealthTable checks={data.health}/></CardContent></Card>
+        <Card><CardContent><h2>技术核查结果</h2><HealthTable checks={data.health.filter(check => ['release_identity','operations_evidence','schema'].includes(check.name))}/></CardContent></Card>
       </section>
 
       <Card><CardContent>
@@ -67,7 +76,8 @@ function Content() {
         <div className="list-toolbar"><h2>备份 / 恢复 / 迁移验证证据</h2><span className="muted-note">固定目录 {data.evidence.configured ? '已配置' : '未配置'} · {data.evidence.file_name ?? '无文件'}</span></div>
         <EvidenceBlock evidence={data.evidence}/>
       </CardContent></Card>
-    </>}
+      </>}
+    </details>}
   </section>
 }
 
@@ -85,10 +95,17 @@ function DeploymentBlock({ deployment }: { deployment: Deployment }) {
   </dl>
 }
 
+const healthNames: Record<string, string> = {
+  database: '数据库连接', storage: '存储模式', roles: '服务角色', generic_ingest: '通用接入',
+  reparse_worker: '重解析任务', hikvision_polling: '海康采集', real_notifications: '真实通知',
+  release_identity: '部署身份', operations_evidence: '运维证据', schema: '数据库版本',
+}
+const healthStates: Record<HealthState, string> = { READY: '就绪', CONFIGURED: '已配置', DISABLED: '已关闭', UNKNOWN: '未知', DEGRADED: '异常' }
+
 function HealthTable({ checks }: { checks: HealthCheck[] }) {
   return <Table><TableHeader><TableRow><TableHead>检查项</TableHead><TableHead>状态</TableHead><TableHead>说明</TableHead></TableRow></TableHeader><TableBody>
-    {checks.map(check => <TableRow key={check.name}><TableCell className="mono">{check.name}</TableCell>
-      <TableCell><Badge variant="outline" className={`status status-${tone[check.state]}`}>{check.state}</Badge></TableCell>
+    {checks.map(check => <TableRow key={check.name}><TableCell>{healthNames[check.name] ?? check.name}</TableCell>
+      <TableCell><Badge variant="outline" className={`status status-${tone[check.state]}`}>{healthStates[check.state]}</Badge></TableCell>
       <TableCell>{check.detail}</TableCell></TableRow>)}
   </TableBody></Table>
 }

@@ -1,0 +1,32 @@
+.incident-review-panel { display:grid; gap:14px; min-width:0; }
+.incident-review-panel--sheet { padding:16px clamp(16px,3vw,24px); }
+.incident-review-panel>h3,.incident-review-form>h3 { margin:0; font-size:14px; }
+.incident-review-summary { display:grid; gap:12px; min-width:0; }
+.incident-review-device { display:flex; align-items:center; gap:10px; min-width:0; }
+.incident-review-device h2 { margin:0; font-size:16px; overflow-wrap:anywhere; }
+.incident-review-icon { display:grid; place-items:center; flex:0 0 34px; height:34px; border-radius:8px; background:var(--color-muted); color:var(--primary); }
+.incident-review-icon svg { width:18px; height:18px; }
+.incident-review-device[data-kind="alarm"] .incident-review-icon { color:var(--color-destructive); }
+.incident-review-states,.incident-review-facts { margin:0; min-width:0; }
+.incident-review-states { display:flex; flex-wrap:wrap; gap:6px 10px; }
+.incident-review-states>div { display:flex; align-items:center; gap:8px; padding:5px 9px; border:1px solid var(--color-border); border-radius:6px; }
+.incident-review-states dt,.incident-review-states dd,.incident-review-facts dt,.incident-review-facts dd { margin:0; font-size:13px; }
+.incident-review-states dt,.incident-review-facts dt { color:var(--color-muted-foreground); white-space:nowrap; }
+.incident-review-states dd { display:flex; align-items:center; }
+.incident-review-states dd .ant-tag { margin-inline-end:0; }
+.incident-review-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); column-gap:20px; }
+.incident-review-facts>div { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px solid var(--color-border); min-width:0; }
+.incident-review-facts dd { text-align:end; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.incident-review-form { display:grid; gap:10px; min-width:0; }
+.incident-review-form .field { gap:5px; }
+.incident-review-form input,.incident-review-form select,.incident-review-form button,.incident-review-panel>.incident-review-history>summary { min-height:40px; }
+.incident-review-form textarea { min-height:64px; padding:8px 10px; }
+.incident-review-history { border-top:1px solid var(--color-border); min-width:0; }
+.incident-review-history>summary { display:list-item; align-content:center; cursor:pointer; }
+.incident-review-history-panel { padding:16px clamp(16px,3vw,24px); }
+.incident-review-drawer .ant-tabs-nav { margin-bottom:0; padding-inline:clamp(16px,3vw,24px); }
+@media (max-width:700px) {
+  .incident-review-drawer .ant-drawer-content-wrapper { width:100%!important; }
+  .incident-review-drawer .ant-drawer-header { padding-top:max(8px,env(safe-area-inset-top)); padding-bottom:8px; }
+  .incident-review-drawer .ant-drawer-close { width:44px; height:44px; }
+}

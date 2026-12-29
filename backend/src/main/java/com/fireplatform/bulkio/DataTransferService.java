@@ -19,6 +19,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -151,16 +152,136 @@ public class DataTransferService {
     private String exportRequestFingerprint(String tenant,String kind,String format,Map<String,String> filters,List<String> selectedIds,String reason){return sha256(json(List.of(tenant==null?"":tenant,kind,format,filters==null?Map.of():new TreeMap<>(filters),selectedIds==null?List.of():selectedIds,selectedIds==null?"ALL":"SELECTED",reason.trim())).getBytes(StandardCharsets.UTF_8));}
     private Export existingExport(AuthService.Identity actor,String key,String fingerprint){var rows=jdbc.query("SELECT id,kind,tenant_id,format,content_sha256,row_count,created_at,expires_at,request_fingerprint FROM data_transfer_exports WHERE actor_id=? AND request_key=?",(rs,n)->new Object[]{rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getInt(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class),rs.getString(9)},actor.user().id(),key);if(rows.isEmpty())return null;Object[] row=rows.getFirst();if(!MessageDigest.isEqual(fingerprint.getBytes(StandardCharsets.US_ASCII),((String)row[8]).getBytes(StandardCharsets.US_ASCII)))throw ApiError.conflict("IDEMPOTENCY_KEY_REUSED","幂等键已用于不同导出请求");OffsetDateTime expiry=(OffsetDateTime)row[7];return new Export((String)row[0],(String)row[1],(String)row[2],(String)row[3],expiry.isBefore(time.now())?"EXPIRED":"COMPLETED",(String)row[4],(int)row[5],(OffsetDateTime)row[6],expiry);}
     private Export exportDomain(AuthService.Identity actor,String tenant,String kind,String format,Map<String,String> filters,List<String> selectedIds,String requestKey,String requestFingerprint){
+        boolean both="ALARMS".equals(kind) && filters!=null && "BOTH".equals(filters.get("alarm_format"));
+        if(both && !"XLSX".equals(format))throw ApiError.bad("同时导出归并和原始记录请选择 Excel");
         var data=domain(kind).export(kind,actor,tenant,filters,selectedIds);
-        String content=csv(data.columns(),data.rows());byte[] bytes="XLSX".equals(format)?xlsx(content):content.getBytes(StandardCharsets.UTF_8);
-        return saveExport(actor,tenant,kind,format,bytes,data.rows().size(),requestKey,requestFingerprint);
+        int count=data.rows().size();
+        byte[] bytes;
+        if ("XLSX".equals(format)) {
+            try (var book = new SXSSFWorkbook(100); var out = new ByteArrayOutputStream()) {
+                book.setCompressTempFiles(true);
+                sheet(book, both ? "归并记录" : "data", data);
+                if (both) {
+                    var rawFilters = new HashMap<>(filters);
+                    rawFilters.put("alarm_format", "RAW");
+                    var reports = domain(kind).export(kind, actor, tenant, rawFilters, selectedIds);
+                    count += reports.rows().size();
+                    if (count > MAX_ROWS) throw ApiError.bad("合计导出超过10000行，请收窄范围");
+                    sheet(book, "原始记录", reports);
+                }
+                book.write(out);
+                bytes = out.toByteArray();
+            } catch (IOException e) { throw new IllegalStateException(e); }
+        } else {
+            bytes = csv(data.columns(),data.rows()).getBytes(StandardCharsets.UTF_8);
+        }
+        return saveExport(actor,tenant,kind,format,bytes,count,requestKey,requestFingerprint);
     }
-    private String scopeFingerprint(AuthService.Identity actor,String tenant){var state=new StringBuilder(actor.audience()).append('|');var permissions=jdbc.queryForList("SELECT permission FROM effective_user_permissions WHERE user_id=? ORDER BY permission",String.class,actor.user().id());state.append(String.join(",",permissions)).append('|');List<String> grants=tenant==null?jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=? ORDER BY tenant_id",String.class,actor.user().id()):List.of(tenant);for(String grant:grants)state.append(grant).append(':').append(scopes.fingerprint(actor.user().id(),grant)).append(':').append(jdbc.queryForObject("SELECT enabled FROM tenants WHERE id=?",Boolean.class,grant)).append(';');return sha256(state.toString().getBytes(StandardCharsets.UTF_8));}
+    private static final String REPORT = "ANALYSIS_REPORT";
+
+    /** Replaying BOTH must find both files or neither; the caller supplies one authorized database snapshot. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public List<Export> reports(AuthService.Identity actor, String key, String requestHash, List<String> formats,
+                                java.util.function.Supplier<ReportSnapshot> generate) {
+        validateRequestKey(key);
+        guard.requireCurrent(actor, "exports:write", null, "management");
+        var results = new ArrayList<Export>();
+        String prefix = "report:" + sha256(key.getBytes(StandardCharsets.UTF_8)) + ":";
+        var previous = existingExport(actor, prefix + "1", requestHash);
+        if (previous != null) {
+            results.add(previous);
+            if (formats.size() == 2) results.add(Objects.requireNonNull(existingExport(actor, prefix + "2", requestHash)));
+            return results;
+        }
+        var snapshot = generate.get();
+        if (snapshot.count() > MAX_ROWS) throw ApiError.bad("报告明细合计超过10000行，请缩小范围");
+        for (String format : formats) {
+            byte[] bytes = snapshot.render().apply(format);
+            var saved = saveExport(actor, null, REPORT, format, bytes, snapshot.count(), prefix + (results.size()+1), requestHash);
+            audit.record(actor.user().id(), null, "DATA_EXPORT", saved.id(), "SUCCESS", "analysis-report");
+            results.add(saved);
+        }
+        return results;
+    }
+    public record ReportSnapshot(int count, java.util.function.Function<String,byte[]> render) {}
+
+    private String scopeFingerprint(AuthService.Identity actor, String tenant) {
+        String user = actor.user().id();
+        var state = new StringBuilder(actor.audience()).append('|');
+        var permissions = jdbc.queryForList("SELECT permission FROM effective_user_permissions WHERE user_id=? ORDER BY permission", String.class, user);
+        state.append(String.join(",", permissions)).append('|');
+        var grants = tenant == null ? jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=? ORDER BY tenant_id", String.class, user) : List.of(tenant);
+        for (String grant : grants) {
+            state.append(grant.length()).append(':').append(grant).append(':').append(scopes.fingerprint(user, grant))
+                .append(':').append(jdbc.queryForObject("SELECT enabled FROM tenants WHERE id=?", Boolean.class, grant)).append(';');
+        }
+        // A subtree can shrink without any change to the grant row itself.
+        var places = scopes.placePredicate(user, "p.tenant_id", "p.id");
+        var devices = scopes.predicate(user, "d.tenant_id", "d.id");
+        var args = new ArrayList<Object>(places.bindings());
+        if (tenant != null) args.add(tenant);
+        args.addAll(devices.bindings());
+        if (tenant != null) args.add(tenant);
+        String sql = "SELECT 'p',p.tenant_id,p.id FROM places p WHERE " + places.sql()
+            + (tenant == null ? "" : " AND p.tenant_id=?")
+            + " UNION ALL SELECT 'd',d.tenant_id,d.id FROM devices d WHERE " + devices.sql()
+            + (tenant == null ? "" : " AND d.tenant_id=?") + " ORDER BY 1,2,3";
+        try {
+            var hash = MessageDigest.getInstance("SHA-256");
+            hash.update(state.toString().getBytes(StandardCharsets.UTF_8));
+            jdbc.query(sql, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                for (int column=1; column<=3; column++) {
+                    hash.update((byte) 0);
+                    hash.update(rs.getString(column).getBytes(StandardCharsets.UTF_8));
+                }
+            }, args.toArray());
+            return HexFormat.of().formatHex(hash.digest());
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
     private Export saveExport(AuthService.Identity actor,String tenant,String kind,String format,byte[] bytes,int count,String requestKey,String requestFingerprint){String digest=sha256(bytes),id=UUID.randomUUID().toString();OffsetDateTime now=time.now(),expiry=now.plusDays(1);String fingerprint=scopeFingerprint(actor,tenant);var encrypted=payloadCipher.encryptScope(exportContentScope(id,actor.user().id(),tenant),bytes);jdbc.update("INSERT INTO data_transfer_exports(id,tenant_id,actor_id,scope_fingerprint,kind,format,request_key,request_fingerprint,content_sha256,content,content_nonce,row_count,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",id,tenant,actor.user().id(),fingerprint,kind,format,requestKey,requestFingerprint,digest,encrypted.ciphertext(),encrypted.nonce(),count,now,expiry);return new Export(id,kind,tenant,format,"COMPLETED",digest,count,now,expiry);}
     private static String exportContentScope(String id,String actorId,String tenant){return "bulkio-export-v1\\0"+id+"\\0"+actorId+"\\0"+String.valueOf(tenant);}
-    public Artifact download(AuthService.Identity actor,String tenant,String id){return jdbc.query("SELECT kind,format,content_sha256,content,content_nonce,expires_at,actor_id,scope_fingerprint,tenant_id FROM data_transfer_exports WHERE id=? AND actor_id=?",(rs,n)->{String kind=rs.getString(1),actualTenant=rs.getString(9);if(tenant!=null&&!Objects.equals(tenant,actualTenant))throw ApiError.missing();DataTransferDomain.Kind descriptor=descriptor(kind);if(!descriptor.exportable()||!descriptor.audiences().contains(actor.audience())||rs.getObject(6,OffsetDateTime.class).isBefore(time.now())||!Objects.equals(scopeFingerprint(actor,actualTenant),rs.getString(8)))throw ApiError.missing();guard.requireCurrent(actor,"exports:read",actualTenant,actor.audience());guard.requireCurrent(actor,descriptor.readPermission(),actualTenant,actor.audience());byte[] bytes=payloadCipher.decryptScopeBytes(exportContentScope(id,actor.user().id(),actualTenant),rs.getString(4),rs.getString(5));if(!MessageDigest.isEqual(sha256(bytes).getBytes(StandardCharsets.US_ASCII),rs.getString(3).getBytes(StandardCharsets.US_ASCII)))throw new ApiError(503,"DATA_TRANSFER_ENCRYPTION_UNAVAILABLE","导出文件完整性校验失败");String format=rs.getString(2);return new Artifact(kind.toLowerCase(Locale.ROOT)+"."+format.toLowerCase(Locale.ROOT),"XLSX".equals(format)?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/csv;charset=utf-8",Base64.getEncoder().encodeToString(bytes),rs.getString(3));},id,actor.user().id()).stream().findFirst().orElseThrow(ApiError::missing);}
+    @Transactional
+    public Artifact download(AuthService.Identity actor, String tenant, String id) {
+        return jdbc.query("""
+                SELECT kind,format,content_sha256,content,content_nonce,expires_at,scope_fingerprint,tenant_id
+                FROM data_transfer_exports WHERE id=? AND actor_id=?
+                """, (rs,n) -> {
+            String kind=rs.getString(1), actualTenant=rs.getString(8);
+            if (tenant!=null && !tenant.equals(actualTenant) || !rs.getObject(6,OffsetDateTime.class).isAfter(time.now()))
+                throw ApiError.missing();
+            guard.requireCurrent(actor,"exports:read",actualTenant,actor.audience());
+            if (REPORT.equals(kind)) {
+                if (!actor.audience().equals("management")) throw ApiError.missing();
+            } else {
+                var domain = descriptor(kind);
+                if (!domain.exportable() || !domain.audiences().contains(actor.audience())) throw ApiError.missing();
+                guard.requireCurrent(actor,domain.readPermission(),actualTenant,actor.audience());
+            }
+            if (!scopeFingerprint(actor,actualTenant).equals(rs.getString(7))) throw ApiError.missing();
+            byte[] bytes=payloadCipher.decryptScopeBytes(exportContentScope(id,actor.user().id(),actualTenant),rs.getString(4),rs.getString(5));
+            if (!MessageDigest.isEqual(sha256(bytes).getBytes(StandardCharsets.US_ASCII),rs.getString(3).getBytes(StandardCharsets.US_ASCII)))
+                throw new ApiError(503,"DATA_TRANSFER_ENCRYPTION_UNAVAILABLE","导出文件完整性校验失败");
+            String format=rs.getString(2);
+            String media=switch(format) {
+                case "XLSX" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                case "PDF" -> "application/pdf";
+                case "CSV" -> "text/csv;charset=utf-8";
+                default -> throw ApiError.missing();
+            };
+            audit.record(actor.user().id(),actualTenant,"DATA_DOWNLOAD",id,"SUCCESS","data-transfer");
+            return new Artifact(kind.toLowerCase(Locale.ROOT)+"."+format.toLowerCase(Locale.ROOT),media,Base64.getEncoder().encodeToString(bytes),rs.getString(3));
+        },id,actor.user().id()).stream().findFirst().orElseThrow(ApiError::missing);
+    }
     private static String csv(List<String> headers,List<List<String>> rows){StringBuilder out=new StringBuilder(String.join(",",headers.stream().map(DataTransferService::cell).toList())).append("\r\n");for(List<String> row:rows)out.append(String.join(",",row.stream().map(DataTransferService::cell).toList())).append("\r\n");return out.toString();}
     private static String cell(String value){String safe=value==null?"":value;if(!safe.isEmpty()&&"=+-@".indexOf(safe.charAt(0))>=0)safe="'"+safe;return "\""+safe.replace("\"","\"\"")+"\"";}
+    private static void sheet(Workbook book,String name,DataTransferDomain.ExportData data) {
+        Sheet sheet=book.createSheet(name);
+        for(int i=0;i<=data.rows().size();i++) {
+            var values=i==0?data.columns():data.rows().get(i-1);
+            var row=sheet.createRow(i);
+            for(int c=0;c<values.size();c++) row.createCell(c,CellType.STRING).setCellValue(values.get(c));
+        }
+    }
     private static byte[] xlsx(String csv){List<List<String>> data=parseCsv(csv);try(Workbook workbook=new XSSFWorkbook();ByteArrayOutputStream out=new ByteArrayOutputStream()){Sheet sheet=workbook.createSheet("data");for(int r=0;r<data.size();r++){org.apache.poi.ss.usermodel.Row row=sheet.createRow(r);for(int c=0;c<data.get(r).size();c++)row.createCell(c,CellType.STRING).setCellValue(data.get(r).get(c));}workbook.write(out);return out.toByteArray();}catch(IOException e){throw new IllegalStateException(e);}}
 
 
@@ -170,7 +291,31 @@ public class DataTransferService {
     @Transactional public Job reconfirm(AuthService.Identity actor,String jobId,String reason,String requestKey){validateReason(reason);validateRequestKey(requestKey);Job current=job(null,jobId,actor);guard.begin(actor,"imports:write",current.tenant_id(),actor.audience());String fingerprint=controlFingerprint("RECONFIRM",current.plan_id()+"|"+current.source_sha256()+"|"+Objects.toString(current.tenant_id(),""),reason);Job replay=controlReplay(actor,"RECONFIRM",requestKey,fingerprint);if(replay!=null)return replay;return confirmPlan(actor,current.tenant_id(),current.plan_id(),current.source_sha256(),reason,requestKey,true);}
     @Transactional public Job cancel(AuthService.Identity actor,String jobId,String reason,String requestKey){validateReason(reason);validateRequestKey(requestKey);Job current=job(null,jobId,actor);guard.begin(actor,"imports:write",current.tenant_id(),actor.audience());String fingerprint=controlFingerprint("CANCEL",jobId,reason);Job replay=controlReplay(actor,"CANCEL",requestKey,fingerprint);if(replay!=null)return replay;var status=jdbc.query("SELECT status FROM data_transfer_jobs WHERE id=? AND actor_id=? FOR UPDATE",(rs,n)->rs.getString(1),jobId,actor.user().id());if(status.isEmpty())throw ApiError.missing();replay=controlReplay(actor,"CANCEL",requestKey,fingerprint);if(replay!=null)return replay;if(Set.of("COMPLETED","COMPLETED_WITH_ERRORS","CANCELLED").contains(status.getFirst()))throw ApiError.conflict("JOB_STATE","该任务不能取消");jdbc.update("UPDATE data_transfer_jobs SET status='CANCELLED',updated_at=? WHERE id=?",time.now(),jobId);jdbc.update("UPDATE data_transfer_plans SET payload='',payload_nonce='',status='EXPIRED' WHERE id=? AND status<>'CONSUMED'",current.plan_id());credentials.remove(jobId);saveControl(actor,"CANCEL",requestKey,jobId,fingerprint);audit.recordReason(actor.user().id(),current.tenant_id(),"DATA_TRANSFER_CANCEL",jobId,"SUCCESS","data-transfer",reason);return job(null,jobId,actor);}
     public JobPage jobs(AuthService.Identity actor,int page,int size){int safePage=Math.max(1,page),safeSize=Math.max(1,Math.min(size,100));var ids=jdbc.query("SELECT id FROM data_transfer_jobs WHERE actor_id=? ORDER BY created_at DESC,id DESC",(rs,n)->rs.getString(1),actor.user().id());var visible=new ArrayList<Job>();for(String id:ids)try{visible.add(job(null,id,actor));}catch(ApiError ignored){}int from=Math.min((safePage-1)*safeSize,visible.size()),to=Math.min(from+safeSize,visible.size());return new JobPage(List.copyOf(visible.subList(from,to)),visible.size(),safePage,safeSize);}
-    public ExportPage exports(AuthService.Identity actor,int page,int size){int safePage=Math.max(1,page),safeSize=Math.max(1,Math.min(size,100));var all=jdbc.query("SELECT id,kind,tenant_id,format,content_sha256,row_count,created_at,expires_at FROM data_transfer_exports WHERE actor_id=? ORDER BY created_at DESC,id DESC",(rs,n)->new ExportList(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getObject(8,OffsetDateTime.class).isBefore(time.now())?"EXPIRED":"COMPLETED",rs.getString(5),rs.getInt(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class)),actor.user().id()).stream().filter(row->{try{var descriptor=descriptor(row.kind());return descriptor.audiences().contains(actor.audience())&&descriptor.exportable()&&actor.permissions().contains("exports:read")&&actor.permissions().contains(descriptor.readPermission());}catch(ApiError denied){return false;}}).toList();int from=Math.min((safePage-1)*safeSize,all.size()),to=Math.min(from+safeSize,all.size());return new ExportPage(List.copyOf(all.subList(from,to)),all.size(),safePage,safeSize);}
+    public ExportPage exports(AuthService.Identity actor, int page, int size) {
+        int safePage=Math.max(1,page), safeSize=Math.clamp(size,1,100);
+        var kinds = new ArrayList<String>();
+        if (actor.permissions().contains("exports:read")) {
+            if ("management".equals(actor.audience())) kinds.add(REPORT);
+            for (String kind : domains.keySet()) {
+                var spec = descriptor(kind);
+                if (spec.exportable() && spec.audiences().contains(actor.audience()) && actor.permissions().contains(spec.readPermission())) kinds.add(kind);
+            }
+        }
+        if (kinds.isEmpty()) return new ExportPage(List.of(),0,safePage,safeSize);
+        var args = new ArrayList<Object>();
+        args.add(actor.user().id());
+        args.addAll(kinds);
+        String where = " FROM data_transfer_exports WHERE actor_id=? AND kind IN (" + String.join(",",Collections.nCopies(kinds.size(),"?")) + ")";
+        long total=jdbc.queryForObject("SELECT COUNT(*)"+where,Long.class,args.toArray());
+        var now=time.now();
+        args.add(safeSize);
+        args.add((safePage-1L)*safeSize);
+        var items=jdbc.query("SELECT id,kind,tenant_id,format,content_sha256,row_count,created_at,expires_at"+where
+            +" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", (rs,n)->new ExportList(rs.getString(1),rs.getString(2),
+            rs.getString(3),rs.getString(4),rs.getObject(8,OffsetDateTime.class).isAfter(now)?"COMPLETED":"EXPIRED",
+            rs.getString(5),rs.getInt(6),rs.getObject(7,OffsetDateTime.class),rs.getObject(8,OffsetDateTime.class)),args.toArray());
+        return new ExportPage(items,total,safePage,safeSize);
+    }
     public Artifact errorFile(AuthService.Identity actor,String id,String format){Job job=job(null,id,actor);if(!Set.of("CSV","XLSX").contains(format))throw ApiError.bad("文件格式无效");List<ErrorRow> rows=errors(null,id,actor);List<List<String>> data=new ArrayList<>();for(ErrorRow row:rows)data.add(List.of(Integer.toString(row.row_no()),String.join("; ",row.errors())));String content=csv(List.of("row_no","errors"),data);byte[] bytes="XLSX".equals(format)?xlsx(content):content.getBytes(StandardCharsets.UTF_8);return new Artifact("data-transfer-"+job.id()+"-errors."+format.toLowerCase(Locale.ROOT),"XLSX".equals(format)?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/csv;charset=utf-8",Base64.getEncoder().encodeToString(bytes),sha256(bytes));}
     private List<String> decodeErrors(String source){try{return mapper.readValue(source,new TypeReference<>(){});}catch(Exception e){throw new IllegalStateException("Stored transfer errors are invalid",e);}}
     private void refreshCounts(String id){jdbc.update("UPDATE data_transfer_jobs SET success_count=(SELECT COUNT(*) FROM data_transfer_job_rows WHERE job_id=? AND status='SUCCEEDED'),error_count=(SELECT COUNT(*) FROM data_transfer_job_rows WHERE job_id=? AND status IN ('FAILED','INVALID')),updated_at=? WHERE id=?",id,id,time.now(),id);}

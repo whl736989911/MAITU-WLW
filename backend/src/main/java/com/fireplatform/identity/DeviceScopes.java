@@ -45,6 +45,31 @@ public class DeviceScopes implements DeviceAccessScope {
         return new Filter(visible(actorId, tenant, device), List.of(actorId, actorId));
     }
 
+    /** Additional terminal grants never intersect or union with the management device predicate. */
+    public Filter lookup(AuthService.Identity actor) {
+        if (!"PLATFORM".equals(actor.user().userType()) || !Set.of("field","customer").contains(actor.audience()))
+            throw ApiError.forbidden("未授权使用此端查机");
+        String user=actor.user().id(), audience=actor.audience();
+        return new Filter("""
+            (d.assignment_kind NOT IN ('MAINTENANCE','ARCHIVE') OR (
+              EXISTS (SELECT 1 FROM lookup_grants lg WHERE lg.user_id=? AND lg.audience=? AND lg.tenant_id=d.tenant_id AND lg.kind='TENANT')
+              AND EXISTS (SELECT 1 FROM lookup_permissions lp WHERE lp.user_id=? AND lp.audience=?
+                AND lp.permission=CASE d.assignment_kind WHEN 'MAINTENANCE' THEN 'installation:maintenance' ELSE 'installation:archive' END)
+            )) AND EXISTS (SELECT 1 FROM tenants lt WHERE lt.id=d.tenant_id AND lt.enabled=TRUE)
+            AND (EXISTS (SELECT 1 FROM lookup_grants g WHERE g.user_id=? AND g.audience=?
+              AND g.tenant_id=d.tenant_id AND (g.kind='TENANT' OR g.device_id=d.id))
+            OR EXISTS (SELECT 1 FROM (
+              WITH RECURSIVE lookup_tree(id,tenant_id) AS (
+                SELECT p.id,p.tenant_id FROM places p JOIN lookup_grants g ON g.place_id=p.id AND g.tenant_id=p.tenant_id
+                WHERE g.user_id=? AND g.audience=? AND p.archived_at IS NULL
+                UNION ALL
+                SELECT c.id,c.tenant_id FROM places c JOIN lookup_tree r ON c.parent_place_id=r.id AND c.tenant_id=r.tenant_id
+                WHERE c.archived_at IS NULL
+              ) SELECT id,tenant_id FROM lookup_tree
+            ) branch WHERE branch.tenant_id=d.tenant_id AND branch.id=d.place_id))
+            """,List.of(user,audience,user,audience,user,audience,user,audience));
+    }
+
     @Override public Filter placePredicate(String actorId, String tenantColumn, String placeColumn) {
         requireActor(actorId);
         return placeFilter(actorId, column(tenantColumn), column(placeColumn));
@@ -93,6 +118,8 @@ public class DeviceScopes implements DeviceAccessScope {
         if (userIds == null || userIds.isEmpty() || tenantId == null || deviceId == null) return Set.of();
         List<String> ids = userIds.stream().filter(id -> id != null && !id.isBlank()).distinct().limit(1000).toList();
         if (ids.isEmpty()) return Set.of();
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE tenant_id=? AND id=? AND assignment_kind IN ('MAINTENANCE','ARCHIVE')",Long.class,tenantId,deviceId)>0)
+            return Set.of();
         Set<String> ancestors = new HashSet<>(jdbc.queryForList("SELECT id FROM (WITH RECURSIVE __authz_anc(id,tenant_id,parent_place_id) AS ("
             + "SELECT p.id,p.tenant_id,p.parent_place_id FROM places p WHERE p.id=(SELECT place_id FROM devices WHERE id=? AND tenant_id=?)"
             + " UNION ALL SELECT x.id,x.tenant_id,x.parent_place_id FROM places x JOIN __authz_anc a ON x.id=a.parent_place_id AND x.tenant_id=a.tenant_id"
@@ -192,8 +219,19 @@ public class DeviceScopes implements DeviceAccessScope {
         return reachable.containsAll(placeIds);
     }
 
+    @Override public Filter historicalPredicate(String actorId,String tenantColumn,String deviceColumn,String placeColumn) {
+        requireActor(actorId);
+        return new Filter(visibleAt(column(tenantColumn),column(deviceColumn),column(placeColumn)),List.of(actorId,actorId));
+    }
+
     private String visible(String actorId, String tenantExpression, String deviceExpression) {
         requireActor(actorId);
+        String place="(SELECT __authz_scope_device.place_id FROM devices __authz_scope_device WHERE __authz_scope_device.id=(" + deviceExpression + ") AND __authz_scope_device.tenant_id=__authz_scope.tenant_id)";
+        return "NOT EXISTS (SELECT 1 FROM devices __stock WHERE __stock.id=(" + deviceExpression + ") AND __stock.tenant_id=(" + tenantExpression + ") AND __stock.assignment_kind IN ('MAINTENANCE','ARCHIVE')) AND "
+            + visibleAt(tenantExpression,deviceExpression,place);
+    }
+
+    private static String visibleAt(String tenantExpression,String deviceExpression,String placeExpression) {
         return "EXISTS (SELECT 1 FROM user_device_scopes __authz_scope WHERE __authz_scope.user_id=?"
             + " AND __authz_scope.tenant_id=(" + tenantExpression + ") AND ("
             + "__authz_scope.mode='ALL_TENANT'"
@@ -201,9 +239,7 @@ public class DeviceScopes implements DeviceAccessScope {
             + " WHERE __authz_member.user_id=__authz_scope.user_id AND __authz_member.tenant_id=__authz_scope.tenant_id"
             + " AND __authz_member.device_id=(" + deviceExpression + ")))"
             + " OR (__authz_scope.mode='PLACE_SUBTREE' AND EXISTS (SELECT 1 FROM " + PLACE_TREE
-            + " WHERE __authz_tree.tenant_id=__authz_scope.tenant_id AND __authz_tree.id=(SELECT __authz_scope_device.place_id"
-            + " FROM devices __authz_scope_device WHERE __authz_scope_device.id=(" + deviceExpression + ")"
-            + " AND __authz_scope_device.tenant_id=__authz_scope.tenant_id))))"
+            + " WHERE __authz_tree.tenant_id=__authz_scope.tenant_id AND __authz_tree.id=(" + placeExpression + "))))"
             + ")";
     }
 

@@ -66,6 +66,45 @@ class IdentityManagementTest {
     }
     long revision(String id) { return jdbc.queryForObject("SELECT revision FROM app_users WHERE id=?",Long.class,id); }
     Map<String,Object> platformUpdate(String name,boolean enabled,List<String> permissions,List<String> grants,long revision) { return Map.of("name",name,"enabled",enabled,"permissions",permissions,"tenant_ids",grants,"expected_revision",revision); }
+    @Test void bothPortalsKeepExistingPasswordsAndValidateNewPasswords() throws Exception {
+        for (String audience : List.of("management", "customer")) {
+            String username = audience.equals("management") ? "admin" : "customer-a";
+            jdbc.update("UPDATE app_users SET password_hash=? WHERE username=?", encoder.encode("123456"), username);
+            String token = login(username, "123456", audience);
+            for (String rejected : List.of("a1234", "123456", "aBcDeF", "12345 ", "!!!!!!")) {
+                call(HttpMethod.POST, "/api/auth/change-password", token, null, null,
+                    Map.of("current_password", "123456", "new_password", rejected)).andExpect(status().isBadRequest());
+            }
+            String next = audience.equals("management") ? "Ab1234" : "23456!";
+            call(HttpMethod.POST, "/api/auth/change-password", token, null, null,
+                Map.of("current_password", "123456", "new_password", next)).andExpect(status().isNoContent());
+            call(HttpMethod.GET, "/api/auth/me", token, null, null, null).andExpect(status().isUnauthorized());
+            login(username, next, audience);
+        }
+    }
+
+    @Test void creatingAndResettingUserPasswordsUseTheSamePolicy() throws Exception {
+        String owner = root();
+        for (boolean platform : List.of(false, true)) {
+            String path = "/api/management/" + (platform ? "platform-users" : "users");
+            String tenant = platform ? null : "tenant-a";
+            String username = platform ? "policy-admin" : "policy-customer";
+            Map<String,Object> create = new HashMap<>(Map.of("username",username,"name",username,"permissions",List.of("summary:read")));
+            if (platform) create.put("tenant_ids",List.of());
+            create.put("initial_password","abcdefghijk");
+            call(HttpMethod.POST,path,owner,tenant,username+"-weak-create",create).andExpect(status().isBadRequest());
+            create.put("initial_password","Ab1234");
+            var account = body(call(HttpMethod.POST,path,owner,tenant,username+"-create",create).andExpect(status().isOk()));
+            String reset = path+"/"+account.get("id").asText()+"/reset-password";
+            call(HttpMethod.POST,reset,owner,tenant,username+"-weak-reset",
+                Map.of("new_password","123456789012","expected_revision",account.get("revision").asLong())).andExpect(status().isBadRequest());
+            call(HttpMethod.POST,reset,owner,tenant,username+"-reset",
+                Map.of("new_password","abcde!","expected_revision",account.get("revision").asLong()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.must_change_password").value(true));
+            login(username,"abcde!",platform ? "management" : "customer");
+        }
+    }
+
     @Test void freshUnitAndAccountDoNotRequireDemoAndCreatorSessionSurvives() throws Exception {
         String root=root();
         N04TestScopes.clear(jdbc);
@@ -101,7 +140,7 @@ class IdentityManagementTest {
     @Test void catalogIsAudienceFilteredAndDelegationIsIntersection() throws Exception {
         String root=root(); String basic=activate("customer-a",INITIAL,UPDATED,"customer");
         JsonNode catalog=body(call(HttpMethod.GET,"/api/auth/permission-catalog",basic,null,null,null).andExpect(status().isOk()));
-        assertThat(catalog.get("password_policy").get("min_length").asInt()).isEqualTo(12);
+        assertThat(catalog.get("password_policy").get("min_length").asInt()).isEqualTo(6);
         for(JsonNode item:catalog.get("items")) assertThat(PermissionCatalog.CUSTOMER_KEYS).contains(item.get("key").asText());
         assertThat(catalog.get("items").toString()).doesNotContain("settings:write").doesNotContain("platform-users:");
         var permissions=List.of("users:read","users:write","platform-users:read","platform-users:write","platform-users:reset-password","units:read");
@@ -114,18 +153,13 @@ class IdentityManagementTest {
         call(HttpMethod.GET,"/api/management/platform-users",basic,null,null,null).andExpect(status().isForbidden());
     }
     @Test void rootSelfAndCrossTenantTargetsAreProtected() throws Exception {
-        String root=root(); var perms=List.of("users:read","users:write","users:reset-password");
+        String root=root(); var perms=List.of("summary:read");
         JsonNode a=customer(root,"tenant-a","customer-manager",perms); String aToken=activate("customer-manager",TARGET,UPDATED,"customer");
         JsonNode b=customer(root,"tenant-b","other-customer",List.of("summary:read"));
-        JsonNode leaf=body(call(HttpMethod.POST,"/api/customer/users",aToken,null,"customer-create",Map.of("username","customer-leaf","name","leaf","initial_password",TARGET,"permissions",List.of("users:read"))).andExpect(status().isOk()));
-        assertThat(leaf.get("tenant_id").asText()).isEqualTo("tenant-a");
-        call(HttpMethod.PUT,"/api/customer/users/"+leaf.get("id").asText(),aToken,null,"customer-update",Map.of("name","leaf updated","enabled",true,"permissions",List.of("users:read"),"expected_revision",0)).andExpect(status().isOk());
-        call(HttpMethod.POST,"/api/customer/users/"+leaf.get("id").asText()+"/reset-password",aToken,null,"customer-reset",Map.of("new_password",RESET,"expected_revision",1)).andExpect(status().isOk()).andExpect(jsonPath("$.must_change_password").value(true));
-        login("customer-leaf",RESET,"customer");
+        call(HttpMethod.POST,"/api/customer/users",aToken,null,"customer-create",Map.of("username","customer-leaf","name","leaf","initial_password",TARGET,"permissions",perms)).andExpect(status().isForbidden());
         var change=Map.of("name","x","enabled",true,"permissions",perms,"expected_revision",revision(a.get("id").asText()));
-        call(HttpMethod.PUT,"/api/customer/users/"+a.get("id").asText(),aToken,null,"self",change).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SELF_MANAGEMENT_FORBIDDEN"));
-        call(HttpMethod.PUT,"/api/customer/users/"+b.get("id").asText(),aToken,null,"foreign",change).andExpect(status().isNotFound());
-        call(HttpMethod.PUT,"/api/customer/users/bootstrap-admin",aToken,null,"wrong-type",change).andExpect(status().isNotFound());
+        for(String id:List.of(a.get("id").asText(),b.get("id").asText(),"bootstrap-admin"))
+            call(HttpMethod.PUT,"/api/customer/users/"+id,aToken,null,"denied-"+id,change).andExpect(status().isForbidden());
         platform(root,"operator",List.of("platform-users:write","platform-users:reset-password"),List.of()); String operator=activate("operator",TARGET,UPDATED,"management");
         call(HttpMethod.PUT,"/api/management/platform-users/bootstrap-admin",operator,null,"protected",platformUpdate("root",true,List.of(),List.of(),revision("bootstrap-admin"))).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PROTECTED_ACCOUNT"));
         call(HttpMethod.POST,"/api/management/platform-users/bootstrap-admin/reset-password",operator,null,"protected-reset",Map.of("new_password",RESET,"expected_revision",revision("bootstrap-admin"))).andExpect(status().isConflict());
@@ -133,11 +167,11 @@ class IdentityManagementTest {
     }
     @Test void customerCannotResetOrDowngradeTargetWithHigherCurrentPermissions() throws Exception {
         String root=root();
-        customer(root,"tenant-a","low-customer-manager",List.of("users:read","users:write","users:reset-password"));
+        customer(root,"tenant-a","low-customer-manager",List.of("summary:read"));
         JsonNode high=customer(root,"tenant-a","higher-customer",List.of("alarm:review")); String id=high.get("id").asText();
         String low=activate("low-customer-manager",TARGET,UPDATED,"customer"), highSession=activate("higher-customer",TARGET,UPDATED,"customer");
         String hash=jdbc.queryForObject("SELECT password_hash FROM app_users WHERE id=?",String.class,id);
-        call(HttpMethod.POST,"/api/customer/users/"+id+"/reset-password",low,null,"customer-boundary-reset",Map.of("new_password",RESET,"expected_revision",1)).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TARGET_MANAGEMENT_FORBIDDEN"));
+        call(HttpMethod.POST,"/api/customer/users/"+id+"/reset-password",low,null,"customer-boundary-reset",Map.of("new_password",RESET,"expected_revision",1)).andExpect(status().isForbidden());
         call(HttpMethod.PUT,"/api/customer/users/"+id,low,null,"customer-boundary-update",Map.of("name","downgraded","enabled",false,"permissions",List.of(),"expected_revision",1)).andExpect(status().isForbidden());
         assertThat(jdbc.queryForObject("SELECT password_hash FROM app_users WHERE id=?",String.class,id)).isEqualTo(hash); assertThat(revision(id)).isEqualTo(1);
         call(HttpMethod.GET,"/api/auth/me",highSession,null,null,null).andExpect(status().isOk());

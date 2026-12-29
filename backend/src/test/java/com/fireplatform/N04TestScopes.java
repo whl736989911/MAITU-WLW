@@ -7,6 +7,12 @@ public final class N04TestScopes {
     private N04TestScopes() { }
 
     public static void clear(JdbcTemplate jdbc) {
+        jdbc.update("DELETE FROM maintenance_record_anomalies");
+        for (String table : new String[]{"alarm_notification_claims", "alarm_session_events", "alarm_session_members", "alarm_sessions"})
+            jdbc.update("DELETE FROM " + table);
+        jdbc.update("DELETE FROM device_assignments");
+        jdbc.update("DELETE FROM installation_point_revisions");
+        jdbc.update("DELETE FROM installation_points");
         for (String table : new String[]{"user_device_scope_places", "user_device_scope_devices", "user_device_scopes", "access_user_roles", "access_role_permissions", "access_roles"})
             jdbc.update("DELETE FROM " + table);
     }

@@ -21,20 +21,19 @@ public class OpsQueries {
     @Transactional(readOnly=true) public Overview read(String actor,String tenant) {
         String tenantAnd=tenant==null?"":" AND tenant_id=?";
         var tenantArgs=tenant==null?java.util.List.<Object>of():java.util.List.<Object>of(tenant);
-        var alarmScope=scopes.predicate(actor,"alarms.tenant_id","alarms.device_id");
+        var alarmScope=com.fireplatform.shared.EventHistorySql.access(scopes,actor,"alarms.tenant_id","alarms.device_id","alarms.place_id","alarms.location_kind",false);
         var alarmArgs=new java.util.ArrayList<Object>(tenantArgs); alarmArgs.addAll(alarmScope.bindings());
-        String realAlarm=" AND is_simulated=FALSE";
+        String realAlarm=" AND is_simulated=FALSE AND group_head=TRUE AND history_only=FALSE";
         long unhandled=jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE response_state='UNHANDLED'"+realAlarm+tenantAnd+alarmScope.and(),Long.class,alarmArgs.toArray());
-        long fire=jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE response_state='UNHANDLED' AND physical_state='FIRE'"+realAlarm+tenantAnd+alarmScope.and(),Long.class,alarmArgs.toArray());
-        List<OffsetDateTime> oldest=jdbc.queryForList("SELECT MIN(occurred_at) FROM alarms WHERE response_state='UNHANDLED' AND source_time_known IS NOT FALSE"+realAlarm+tenantAnd+alarmScope.and(),OffsetDateTime.class,alarmArgs.toArray());
+        long fire=jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE response_state='UNHANDLED' AND COALESCE(group_physical_state,physical_state)='FIRE'"+realAlarm+tenantAnd+alarmScope.and(),Long.class,alarmArgs.toArray());
+        List<OffsetDateTime> oldest=jdbc.queryForList("SELECT MIN(occurred_at) FROM alarms WHERE response_state='UNHANDLED' AND (source_time_known IS NOT FALSE OR received_at IS NOT NULL)"+realAlarm+tenantAnd+alarmScope.and(),OffsetDateTime.class,alarmArgs.toArray());
 
-        var channelScope=scopes.predicate(actor,"alarm_change_outbox.tenant_id","alarm_change_outbox.device_id");
+        var channelScope=AlarmChangeVisibility.filter(scopes,actor,"alarm_change_outbox",false);
         var channelArgs=new java.util.ArrayList<Object>(tenantArgs); channelArgs.addAll(channelScope.bindings());
         String channelWhere=tenant==null?" WHERE ":" WHERE tenant_id=? AND ";
-        String realChange=" AND NOT EXISTS (SELECT 1 FROM alarm_trace_entries t JOIN alarms a ON a.tenant_id=t.tenant_id AND a.id=t.alarm_id WHERE t.id=alarm_change_outbox.id AND t.tenant_id=alarm_change_outbox.tenant_id AND a.is_simulated=TRUE)";
-        Long head=jdbc.queryForObject("SELECT CASE WHEN COUNT(*)=0 THEN NULL ELSE COUNT(*) END FROM alarm_change_outbox WHERE publication_sequence IS NOT NULL"+tenantAnd+channelScope.and()+realChange,Long.class,channelArgs.toArray());
-        long pending=jdbc.queryForObject("SELECT COUNT(*) FROM alarm_change_outbox WHERE publication_sequence IS NULL"+tenantAnd+channelScope.and()+realChange,Long.class,channelArgs.toArray());
-        List<OffsetDateTime> lastRecorded=jdbc.queryForList("SELECT MAX(recorded_at) FROM alarm_change_outbox"+channelWhere+channelScope.sql()+realChange,OffsetDateTime.class,channelArgs.toArray());
+        Long head=jdbc.queryForObject("SELECT CASE WHEN COUNT(*)=0 THEN NULL ELSE COUNT(*) END FROM alarm_change_outbox WHERE publication_sequence IS NOT NULL"+tenantAnd+channelScope.and(),Long.class,channelArgs.toArray());
+        long pending=jdbc.queryForObject("SELECT COUNT(*) FROM alarm_change_outbox WHERE publication_sequence IS NULL"+tenantAnd+channelScope.and(),Long.class,channelArgs.toArray());
+        List<OffsetDateTime> lastRecorded=jdbc.queryForList("SELECT MAX(recorded_at) FROM alarm_change_outbox"+channelWhere+channelScope.sql(),OffsetDateTime.class,channelArgs.toArray());
 
         var rawScope=scopes.predicate(actor,"rm.tenant_id","rm.device_id");
         var rawArgs=new java.util.ArrayList<Object>(); rawArgs.addAll(tenantArgs); rawArgs.addAll(rawScope.bindings());

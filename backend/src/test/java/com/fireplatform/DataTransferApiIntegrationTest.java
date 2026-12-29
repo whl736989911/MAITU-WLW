@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fireplatform.bootstrap.Bootstrap;
 import com.fireplatform.product.JsonPointerParser;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,6 +48,22 @@ class DataTransferApiIntegrationTest {
         fixture=new IngestionIntegrationTest();fixture.mvc=mvc;fixture.json=json;fixture.jdbc=jdbc;fixture.bootstrap=bootstrap;fixture.parser=parser;fixture.reset();root=fixture.root;
     }
 
+    @Test void alarmWorkbookKeepsGroupAndReportsSeparateWithinScope() throws Exception {
+        for (int i=0;i<2;i++) jdbc.update("INSERT INTO alarms(id,tenant_id,device_id,device_name,address,event_type,occurred_at,physical_state,response_state,is_simulated,group_id,group_head,group_count,received_at,source_time_known) VALUES (?,'tenant-a','device-a','A','Point','FIRE',CURRENT_TIMESTAMP,'FIRE','UNHANDLED',FALSE,'group-a',?,?,CURRENT_TIMESTAMP,FALSE)","report-"+i,i==1,i+1);
+        jdbc.update("UPDATE alarms SET response_state='HANDLED',conclusion='TEST' WHERE id='report-0'");
+        var input=json.createObjectNode().put("kind","ALARMS").put("format","XLSX").put("reason","核对原始报警和归并数量").putNull("tenant_id");
+        input.set("filters",json.valueToTree(Map.of("alarm_format","BOTH","group_view","PENDING","unit_ids","tenant-a","occurred_from","2000-01-01T00:00:00Z")));
+        String url="/api/management/data-transfer/exports";
+        var result=body(call(HttpMethod.POST,url,root,null,UUID.randomUUID().toString(),input).andExpect(status().isOk()));
+        var download=body(call(HttpMethod.GET,url+"/"+result.get("id").asText()+"/download",root,null,null,null).andExpect(status().isOk()));
+        try(var book=new XSSFWorkbook(new ByteArrayInputStream(Base64.getDecoder().decode(download.get("content_base64").asText())))) {
+            assertThat(book.getSheet("归并记录").getLastRowNum()).isEqualTo(1);
+            assertThat(book.getSheet("原始记录").getLastRowNum()).isEqualTo(2);
+            assertThat(book.getSheet("归并记录").getRow(1).getCell(0).getStringCellValue()).isEqualTo("report-1");
+        }
+        input.put("format","CSV");
+        call(HttpMethod.POST,url,root,null,UUID.randomUUID().toString(),input).andExpect(status().isBadRequest());
+    }
     @Test void completedConfirmReplayReturnsSameJobWithoutCreatingTheUnitAgain() throws Exception {
         JsonNode template=body(call(HttpMethod.GET,"/api/management/data-transfer/template?kind=UNITS&format=CSV",root,null,null,null).andExpect(status().isOk()));
         String content=new String(Base64.getDecoder().decode(template.get("content_base64").asText()),StandardCharsets.UTF_8);
@@ -130,8 +149,10 @@ class DataTransferApiIntegrationTest {
         JsonNode artifact=body(call(HttpMethod.GET,"/api/management/data-transfer/exports/"+selected.get("id").asText()+"/download",root,null,null,null).andExpect(status().isOk()));
         byte[] bytes=Base64.getDecoder().decode(artifact.get("content_base64").asText());
         String csv=new String(bytes,StandardCharsets.UTF_8);
-        assertThat(csv).contains("device-a").doesNotContain("device-b");
+        assertThat(csv).contains("设备编号","设备型号","园区A烟感01","fixture-a").doesNotContain("device-a","device-b","fixture-b","product_version_id");
         assertThat(artifact.get("content_sha256").asText()).isEqualTo(selected.get("content_sha256").asText());
+        selectedRequest.set("selected_ids",json.valueToTree(List.of("device-a","device-b")));
+        call(HttpMethod.POST,"/api/management/data-transfer/exports",root,null,"device-mixed-"+UUID.randomUUID(),selectedRequest).andExpect(status().isForbidden());
         var emptyRequest=json.createObjectNode().put("kind","DEVICES").put("format","CSV").put("reason","Empty device export fixture").putNull("tenant_id");
         emptyRequest.set("filters",json.valueToTree(Map.of("tenant_id","")));emptyRequest.set("selected_ids",json.valueToTree(List.of()));
         JsonNode empty=body(call(HttpMethod.POST,"/api/management/data-transfer/exports",root,null,"device-empty-"+UUID.randomUUID(),emptyRequest).andExpect(status().isOk()));
@@ -152,7 +173,46 @@ class DataTransferApiIntegrationTest {
         assertThat(export.get("row_count").asInt()).isEqualTo(1);
         JsonNode artifact=body(call(HttpMethod.GET,"/api/customer/data-transfer/exports/"+export.get("id").asText()+"/download",customer,null,null,null).andExpect(status().isOk()));
         String csv=new String(Base64.getDecoder().decode(artifact.get("content_base64").asText()),StandardCharsets.UTF_8);
-        assertThat(csv).contains("device-a").doesNotContain("device-b");
+        assertThat(csv).contains("园区A烟感01","fixture-a").doesNotContain("device-a","device-b","fixture-b");
+    }
+
+    @Test void assetWorkbookUsesBusinessNamesAndPreservesTheEntireDeviceNumber() throws Exception {
+        String productId=fixture.product().get("id").asText();
+        String version=fixture.published(productId,"1").get("id").asText();
+        String deviceNumber="00123456789012345678";
+        OffsetDateTime reportTime=OffsetDateTime.parse("2025-01-01T19:08:09Z");
+        jdbc.update("UPDATE places SET name='一号楼二层' WHERE id=?",fixture.placeId);
+        jdbc.update("""
+            UPDATE devices SET device_eui=?,place_id=?,model='800235',product_id=?,product_version_id=?,
+                product_name='感烟探测器',version_number=1,physical_state='FIRE',last_message_at=?,
+                battery_percent=37.5,system_type='消防系统',device_category='烟感'
+            WHERE id='device-a'
+            """,deviceNumber,fixture.placeId,productId,version,reportTime);
+        jdbc.update("""
+            INSERT INTO device_source_bindings(id,tenant_id,device_id,driver_key,source_external_id,generation,state,bound_at)
+            VALUES ('export-hik-model','tenant-a','device-a','HIKVISION_FIRECLOUD','export-hik-source-id',1,'ACTIVE',?)
+            """,reportTime);
+
+        var input=json.createObjectNode().put("kind","DEVICES").put("format","XLSX").put("reason","可读设备台账").putNull("tenant_id");
+        input.set("filters",json.valueToTree(Map.of("field","model","keyword","HF-FY500-G")));
+        JsonNode exported=body(call(HttpMethod.POST,"/api/management/data-transfer/exports",root,null,UUID.randomUUID().toString(),input).andExpect(status().isOk()));
+        assertThat(exported.get("row_count").asInt()).isEqualTo(1);
+        JsonNode file=body(call(HttpMethod.GET,"/api/management/data-transfer/exports/"+exported.get("id").asText()+"/download",root,null,null,null).andExpect(status().isOk()));
+        try(var workbook=new XSSFWorkbook(new ByteArrayInputStream(Base64.getDecoder().decode(file.get("content_base64").asText())))){
+            var sheet=workbook.getSheetAt(0);
+            var header=sheet.getRow(0);
+            var row=sheet.getRow(1);
+            var cells=new java.util.LinkedHashMap<String,String>();
+            for(int c=0;c<header.getLastCellNum();c++)cells.put(header.getCell(c).getStringCellValue(),row.getCell(c).getStringCellValue());
+            assertThat(cells).containsEntry("设备编号",deviceNumber).containsEntry("设备型号","HF-FY500-G")
+                .containsEntry("产品名称","感烟探测器").containsEntry("产品版本","v1")
+                .containsEntry("归属单位","Ingestion test tenant A").containsEntry("归属位置","一号楼二层")
+                .containsEntry("链路诊断","状态未确认").containsEntry("来源火情","火警")
+                .containsEntry("电池电量","37.5%").containsEntry("所属系统","消防系统").containsEntry("设备类别","烟感")
+                .containsEntry("最后上报时间（北京时间）","2025-01-02 03:08:09")
+                .doesNotContainKeys("id","product_version_id","revision");
+            assertThat(cells.values()).doesNotContain("device-a",version,"800235","FIRE","UNKNOWN","export-hik-source-id");
+        }
     }
 
     @Test void customerImportsOwnPlacesAndDevicesWithRowFailuresAndScopedDownloads() throws Exception {
@@ -275,9 +335,11 @@ class DataTransferApiIntegrationTest {
         assertThat(text).contains("Imported mobile","Imported landline","Renamed existing").doesNotContain("13800001001","13800001002","010-12345678","Other unit contact");
     }
 
-    @Test void disabledFaultRuleRoundtripPreservesTwoWechatLevelsAndItsIndependentInterval() throws Exception {
+    @Test void disabledFireRuleRoundtripPreservesScopeTwoWechatLevelsAndRejectsFaultDrafts() throws Exception {
         String customer=notificationWriter(),appId="wx-transfer-fixture";
         jdbc.update("UPDATE notification_wechat_config SET app_id=? WHERE id=1",appId);
+        jdbc.update("INSERT INTO places(id,tenant_id,name,parent_place_id,revision) VALUES ('transfer-place','tenant-a','传输位置',NULL,0)");
+        jdbc.update("INSERT INTO installation_points(id,tenant_id,place_id,address,locked,revision,created_at) VALUES ('transfer-point','tenant-a','transfer-place','传输安装点',FALSE,0,CURRENT_TIMESTAMP)");
         String firstUser=jdbc.queryForObject("SELECT id FROM app_users WHERE username='customer-a'",String.class);
         JsonNode secondUser=body(call(HttpMethod.POST,"/api/management/users",root,"tenant-a",UUID.randomUUID().toString(),Map.of("username","wechat-transfer-second","name","Second isolated recipient","initial_password",IngestionIntegrationTest.INITIAL,"permissions",List.of("summary:read"))).andExpect(status().isOk()));
         JsonNode first=contact(customer,"First multi-channel contact","13800001005",binding(firstUser,appId,"one"));
@@ -288,15 +350,16 @@ class DataTransferApiIntegrationTest {
             Map.of("channel","WECHAT","contact_id",first.get("id").asText(),"level",1),
             Map.of("channel","WECHAT","contact_id",second.get("id").asText(),"level",2)));
         JsonNode preview=customerPreview(customer,"UNIT_NOTIFICATION_RULES",List.of(
-            List.of("","Independent fault channels","FAULT",receivers,"0","0","5","false"),
-            List.of("","Cannot enable by import","FAULT",receivers,"0","0","5","true"),
-            List.of("","Invalid Wechat interval","FAULT",receivers,"0","0","61","false")));
+            List.of("","Scoped fire channels","FIRE","POINT","transfer-place","transfer-point",receivers,"0","0","5","false"),
+            List.of("","Cannot enable by import","FIRE","POINT","transfer-place","transfer-point",receivers,"0","0","5","true"),
+            List.of("","Fault external forbidden","FAULT","UNIT","","",receivers,"0","0","5","false")));
         assertThat(preview.get("valid_count").asInt()).isEqualTo(1);
         assertThat(preview.get("error_count").asInt()).isEqualTo(2);
         JsonNode originalJob=customerConfirm(customer,preview);
         assertThat(originalJob.get("success_count").asInt()).isEqualTo(1);
-        String originalId=jdbc.queryForObject("SELECT id FROM notification_rules WHERE name='Independent fault channels'",String.class);
+        String originalId=jdbc.queryForObject("SELECT id FROM notification_rules WHERE name='Scoped fire channels'",String.class);
         assertThat(jdbc.queryForObject("SELECT wechat_escalation_interval_seconds FROM notification_rules WHERE id=?",Long.class,originalId)).isEqualTo(300);
+        assertThat(jdbc.queryForMap("SELECT event_scope,scope_type,place_id,point_id FROM notification_rules WHERE id=?",originalId)).containsEntry("event_scope","FIRE").containsEntry("scope_type","POINT").containsEntry("place_id","transfer-place").containsEntry("point_id","transfer-point");
         var exportInput=json.createObjectNode().put("kind","UNIT_NOTIFICATION_RULES").put("format","CSV").put("tenant_id","tenant-a").put("reason","Multi-channel roundtrip fixture");
         exportInput.set("filters",json.valueToTree(Map.of("unit_ids","tenant-a","place_ids","")));
         exportInput.set("selected_ids",json.valueToTree(List.of(originalId)));
@@ -307,14 +370,18 @@ class DataTransferApiIntegrationTest {
         assertThat(restoredPreview.get("valid_count").asInt()).isEqualTo(1);
         JsonNode restoredJob=customerConfirm(customer,restoredPreview);
         assertThat(restoredJob.get("success_count").asInt()).isEqualTo(1);
-        var rules=jdbc.queryForList("SELECT id,enabled,event_scope,wechat_escalation_interval_seconds FROM notification_rules WHERE name='Independent fault channels'");
+        var rules=jdbc.queryForList("SELECT id,enabled,event_scope,scope_type,place_id,point_id,wechat_escalation_interval_seconds FROM notification_rules WHERE name='Scoped fire channels'");
         assertThat(rules).hasSize(2);
         for(var rule:rules) {
             assertThat(rule.get("enabled")).isEqualTo(false);
-            assertThat(rule.get("event_scope")).isEqualTo("FAULT");
+            assertThat(rule.get("event_scope")).isEqualTo("FIRE");
+            assertThat(rule.get("scope_type")).isEqualTo("POINT");
+            assertThat(rule.get("place_id")).isEqualTo("transfer-place");
+            assertThat(rule.get("point_id")).isEqualTo("transfer-point");
             assertThat(((Number)rule.get("wechat_escalation_interval_seconds")).longValue()).isEqualTo(300);
             assertThat(jdbc.queryForList("SELECT contact_id FROM notification_rule_receivers WHERE rule_id=? AND channel='WECHAT' ORDER BY level",String.class,rule.get("id"))).containsExactly(first.get("id").asText(),second.get("id").asText());
         }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_rules WHERE event_scope='FAULT'",Long.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts",Long.class)).isZero();
     }
 

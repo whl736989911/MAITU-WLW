@@ -28,7 +28,8 @@ public class HikvisionService {
     public record StreamStatus(String kind,OffsetDateTime lastSuccessAt,String lastError,long total) { }
     public record Status(boolean configured,boolean enabled,OffsetDateTime lastSyncAt,OffsetDateTime lastSuccessAt,
         String lastError,long devicesTotal,long unassignedTotal,long linkedTotal,int pollIntervalSeconds,
-        long unassignedEvents,long quarantinedEvents,long mappingErrors,List<StreamStatus> streams) { }
+        long unassignedEvents,long quarantinedEvents,long mappingErrors,List<StreamStatus> streams,
+        long receivedEvents,OffsetDateTime lastReceivedAt) { }
     public record DeviceRow(String externalId,String serial,String name,String model,String sourceDeviceType,
         String sourceStatus,OffsetDateTime sourceUpdatedAt,OffsetDateTime lastObservedAt,Boolean online,
         long sensorCount,String localDeviceId,String localTenantId,String localPlaceId,String assignmentState,long revision) { }
@@ -68,12 +69,13 @@ public class HikvisionService {
         return jdbc.queryForObject("""
             SELECT COUNT(CASE WHEN r.apply_error='PENDING_ASSIGNMENT' THEN 1 END),
                 COUNT(CASE WHEN r.apply_error IN ('PRE_OWNERSHIP_HISTORY','OWNERSHIP_TIME_UNKNOWN') THEN 1 END),
-                COUNT(CASE WHEN r.apply_error IS NOT NULL AND r.apply_error NOT IN ('PENDING_ASSIGNMENT','PRE_OWNERSHIP_HISTORY','OWNERSHIP_TIME_UNKNOWN') THEN 1 END)
+                COUNT(CASE WHEN r.apply_error IS NOT NULL AND r.apply_error NOT IN ('PENDING_ASSIGNMENT','PRE_OWNERSHIP_HISTORY','OWNERSHIP_TIME_UNKNOWN') THEN 1 END),
+                COUNT(*),MAX(r.received_at)
             FROM hikvision_raw_records r JOIN hikvision_discovered_devices h ON h.external_id=r.external_device_id
             WHERE h.model=? AND r.stream_kind IN
             """+EVENT_STREAMS,(r,n)->new Status(config.session().configured(),config.enabled(),offset(state.get("last_started_at")),offset(state.get("last_success_at")),
                 config.enabled()&&!config.session().configured()?"NOT_CONFIGURED":(String)state.get("last_error"),total,total-linked,linked,config.pollIntervalSeconds(),
-                r.getLong(1),r.getLong(2),r.getLong(3),streams),model);
+                r.getLong(1),r.getLong(2),r.getLong(3),streams,r.getLong(4),r.getObject(5,OffsetDateTime.class)),model);
     }
     private static OffsetDateTime offset(Object value){return value==null?null:(OffsetDateTime)value;}
     public Page<DeviceRow> devices(int page,Integer size) {
@@ -227,7 +229,9 @@ public class HikvisionService {
             device,tenant,name,serial,model==null?"":model,address==null?"":address,placeId,ownershipFrom);
         jdbc.update("INSERT INTO device_place_history(id,device_id,tenant_id,action,to_place_id,to_place_name,revision_after,actor_id,occurred_at) VALUES(?,?,?,'REGISTER',?,?,0,?,?)",
             UUID.randomUUID().toString(),device,tenant,placeId,places.getFirst(),actor.user().id(),ownershipFrom);
-        assignSource(actor,tenant,external,row,device,ownershipFrom,config,"hikvision-register-by-serial",requestId);
+        InstallationHistory.register(jdbc,tenant,device,actor.user().id(),ownershipFrom);
+        com.fireplatform.shared.FieldMaintenance.added(jdbc,actor.user().id(),tenant,device);
+        assignSource(actor,tenant,external,row,device,config,"hikvision-register-by-serial",requestId);
         idempotency.save(actor.user().id(),"hikvision-register-by-serial",key,hash,device);
         return device;
     }
@@ -246,12 +250,10 @@ public class HikvisionService {
         String placeName=null;
         if(place!=null){var places=jdbc.queryForList("SELECT name FROM places WHERE id=? AND tenant_id=? AND archived_at IS NULL",String.class,place,input.tenantId());if(places.isEmpty())throw ApiError.bad("位置不属于所选单位或已归档");placeName=places.getFirst();}
         String device=input.existingDeviceId();
-        java.time.OffsetDateTime ownershipFrom;
         if(device!=null&&!device.isBlank()) {
             access.requireDevice(actor.user().id(),input.tenantId(),device);
             var existing=jdbc.query("SELECT ownership_from FROM devices WHERE id=? AND tenant_id=? AND is_simulated=FALSE AND archived_at IS NULL",(rs,n)->rs.getObject(1,java.time.OffsetDateTime.class),device,input.tenantId());
             if(existing.isEmpty())throw ApiError.missing();
-            ownershipFrom=existing.getFirst();
             if(jdbc.queryForObject("SELECT COUNT(*) FROM hikvision_discovered_devices WHERE local_device_id=?",Long.class,device)>0)throw ApiError.conflict("HIKVISION_DEVICE_ALREADY_LINKED","本地设备已关联其他来源资源");
             if(place!=null)throw ApiError.bad("绑定已有设备不修改位置，请在设备管理中调整");
         } else {
@@ -260,24 +262,23 @@ public class HikvisionService {
             if(jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE device_eui=? AND identity_slot='ACTIVE'",Long.class,eui)>0)throw ApiError.conflict("DEVICE_EUI_CONFLICT","已有相同标识设备，请明确选择已有本地设备");
             String name=(String)row.get("name"),model=(String)row.get("model");if(name.length()>200||(model!=null&&model.length()>100))throw ApiError.bad("来源设备名称或型号超过本地限制，请绑定已有设备");
             device=UUID.randomUUID().toString();
-            ownershipFrom=OffsetDateTime.now(clock);
-            jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,revision,integration_state,ownership_from) VALUES(?,?,?,?,?,?,?,'UNKNOWN',FALSE,0,'PENDING_INTEGRATION',?)",device,input.tenantId(),name,eui,model==null?"":model,placeName==null?"":placeName,place,ownershipFrom);
+            java.time.OffsetDateTime ownershipFrom=OffsetDateTime.now(clock);
+            jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,revision,integration_state,ownership_from) VALUES(?,?,?,?,?,'',?,'UNKNOWN',FALSE,0,'PENDING_INTEGRATION',?)",device,input.tenantId(),name,eui,model==null?"":model,place,ownershipFrom);
             if(place!=null)jdbc.update("INSERT INTO device_place_history(id,device_id,tenant_id,action,to_place_id,to_place_name,revision_after,actor_id,occurred_at) VALUES(?,?,?,'REGISTER',?,?,0,?,?)",UUID.randomUUID().toString(),device,input.tenantId(),place,placeName,actor.user().id(),OffsetDateTime.now(clock));
+            InstallationHistory.register(jdbc,input.tenantId(),device,actor.user().id(),ownershipFrom);
+            com.fireplatform.shared.FieldMaintenance.added(jdbc,actor.user().id(),input.tenantId(),device);
         }
-        // Observed facts before local ownership remain quarantined by the ingestion cutoff.
-        assignSource(actor,input.tenantId(),external,row,device,ownershipFrom,config,"hikvision-assign",requestId);
+        // Observed facts before the source binding period remain quarantined by the ingestion cutoff.
+        assignSource(actor,input.tenantId(),external,row,device,config,"hikvision-assign",requestId);
         return jdbc.queryForObject(deviceSelect()+" WHERE h.external_id=?",this::deviceRow,external);
     }
 
     private void assignSource(AuthService.Identity actor,String tenant,String external,Map<String,Object> row,
-            String device,OffsetDateTime ownershipFrom,HikvisionConfigService.Runtime config,String operation,String requestId) {
-        if(ownershipFrom==null) {
-            jdbc.update("UPDATE hikvision_discovered_devices SET local_device_id=?,revision=revision+1 WHERE external_id=?",device,external);
-        } else {
-            jdbc.update("UPDATE hikvision_discovered_devices SET local_device_id=?,event_history_from=CASE WHEN event_history_from IS NULL OR event_history_from<? THEN ? ELSE event_history_from END,revision=revision+1 WHERE external_id=?",device,ownershipFrom,ownershipFrom,external);
-        }
+            String device,HikvisionConfigService.Runtime config,String operation,String requestId) {
         String serial=(String)row.get("serial");if(serial==null||serial.isBlank())serial=external;
-        sourceBindings.bind(tenant,device,"HIKVISION_FIRECLOUD",external,serial,accountFingerprint(config),actor.user().id());
+        var binding=sourceBindings.bind(tenant,device,"HIKVISION_FIRECLOUD",external,serial,accountFingerprint(config),actor.user().id());
+        OffsetDateTime bindingFrom=binding.boundAt();
+        jdbc.update("UPDATE hikvision_discovered_devices SET local_device_id=?,event_history_from=CASE WHEN event_history_from IS NULL OR event_history_from<? THEN ? ELSE event_history_from END,revision=revision+1 WHERE external_id=?",device,bindingFrom,bindingFrom,external);
         audit.record(actor.user().id(),tenant,operation,device,"SUCCESS",requestId);
         ingestion.replay(external,OffsetDateTime.now(clock));
     }

@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fireplatform.identity.AuthService;
 import com.fireplatform.identity.CoordinationFence;
+import com.fireplatform.identity.FieldAccess;
 import com.fireplatform.identity.ManagementGuard;
 import com.fireplatform.product.PublishedVersionCatalog;
 import com.fireplatform.shared.ApiError;
 import com.fireplatform.shared.AuditService;
 import com.fireplatform.shared.DeviceAccessScope;
 import com.fireplatform.shared.Digests;
+import com.fireplatform.shared.InstallationHistory;
 import com.fireplatform.shared.IdempotencyStore;
 import com.fireplatform.shared.Page;
 import com.fireplatform.shared.PageSizePolicy;
@@ -45,7 +47,9 @@ public class DeviceRegistrationService {
                                 java.math.BigDecimal latitude, java.math.BigDecimal longitude, Boolean autoAddChannel,
                                 String accountFingerprint, String cloudState, String cloudResultJson, String localState,
                                 String acceptanceNote, String createdBy, OffsetDateTime createdAt,
-                                OffsetDateTime updatedAt, OffsetDateTime commissionedAt) { }
+                                OffsetDateTime updatedAt, OffsetDateTime commissionedAt,
+                                String landingKind, String replacementDeviceId, String pointId,
+                                Long pointRevision, Boolean confirmAdd) { }
     private record Pending(Registration registration, VendorLifecycleDriver driver, String verificationCode,
                            String accountFingerprint, String linkedExternalId, boolean importedLedger) { }
 
@@ -58,6 +62,7 @@ public class DeviceRegistrationService {
     private final ImportedLegacyAssetMatcher importedAssets;
     private final ManagementGuard guard;
     private final CoordinationFence coordination;
+    private final FieldAccess fieldAccess;
     private final DeviceAccessScope scopes;
     private final AuditService audit;
     private final IdempotencyStore idem;
@@ -69,7 +74,8 @@ public class DeviceRegistrationService {
     public DeviceRegistrationService(JdbcTemplate jdbc, ObjectMapper json, DriverRegistry drivers,
                                      DeviceServiceSecrets secrets, DeviceSourceBindingService bindings, PublishedVersionCatalog catalog,
                                      ImportedLegacyAssetMatcher importedAssets,
-                                     ManagementGuard guard, CoordinationFence coordination, DeviceAccessScope scopes,
+                                     ManagementGuard guard, CoordinationFence coordination, FieldAccess fieldAccess,
+                                     DeviceAccessScope scopes,
                                      AuditService audit, IdempotencyStore idem, PageSizePolicy sizes,
                                      Clock clock, ApplicationEventPublisher events, TransactionTemplate transactions) {
         this.jdbc = jdbc;
@@ -81,6 +87,7 @@ public class DeviceRegistrationService {
         this.importedAssets = importedAssets;
         this.guard = guard;
         this.coordination = coordination;
+        this.fieldAccess = fieldAccess;
         this.scopes = scopes;
         this.audit = audit;
         this.idem = idem;
@@ -95,7 +102,15 @@ public class DeviceRegistrationService {
     @Transactional
     public DeviceServiceModels.RegistrationDetail create(AuthService.Identity actor, String headerTenant, String key,
                                                          DeviceServiceInputs.CreateRegistration input, String requestId) {
-        return createInternal(actor, headerTenant, "management", false, key, input, requestId);
+        return createInternal(actor, headerTenant, "management", false, key, input, requestId, false);
+    }
+
+    /** Field-terminal Hikvision cloud add. The target unit/place is verified by FieldAccess, never by a header. */
+    @Transactional
+    public DeviceServiceModels.RegistrationDetail createForField(AuthService.Identity actor, String key,
+                                                                 DeviceServiceInputs.CreateRegistration input,
+                                                                 String requestId) {
+        return createInternal(actor, null, "field", false, key, input, requestId, true);
     }
 
     /** Customer self-service: unit is fixed by the session; no unassigned pool or global keys. */
@@ -109,28 +124,50 @@ public class DeviceRegistrationService {
         if (!"NEW_VENDOR".equals(input.mode()) && !"MATCH_EXISTING".equals(input.mode()))
             throw ApiError.conflict("CUSTOMER_REGISTRATION_MODE", "客户仅支持厂商新增或匹配本单位已关联来源");
         if ("NEW_VENDOR".equals(input.mode())) requireCustomerNewVendor(actor, tenant);
-        var created = createInternal(actor, tenant, "customer", true, key, input, requestId);
+        var created = createInternal(actor, tenant, "customer", true, key, input, requestId, false);
         return customerDetail(created.registration().id());
     }
 
     private DeviceServiceModels.RegistrationDetail createInternal(AuthService.Identity actor, String headerTenant,
                                                                    String audience, boolean customer, String key,
-                                                                   DeviceServiceInputs.CreateRegistration input, String requestId) {
+                                                                   DeviceServiceInputs.CreateRegistration input,
+                                                                   String requestId, boolean field) {
         coordination.lock();
-        String tenant = customer ? headerTenant : (input.tenantId() == null || input.tenantId().isBlank() ? headerTenant : input.tenantId());
-        if (headerTenant != null && tenant != null && !headerTenant.equals(tenant))
+        String tenant = customer ? headerTenant
+            : (field || input.tenantId() == null || input.tenantId().isBlank() ? (field ? blank(input.tenantId()) : headerTenant) : input.tenantId());
+        if (!field && headerTenant != null && tenant != null && !headerTenant.equals(tenant))
             throw ApiError.bad("请求单位与请求头单位不一致");
-        guard.begin(actor, "device:write", tenant, audience);
-        idem.validateKey(key);
-        if (tenant != null) {
-            if (input.placeId() != null && !input.placeId().isBlank()) {
-                place(tenant, input.placeId());
-                // A place target must be inside the actor's dynamic subtree; DEVICE_SET has no place authority.
-                scopes.requirePlace(actor.user().id(), tenant, input.placeId());
-            } else {
-                scopes.requireAll(actor.user().id(), tenant);
+        if (field) {
+            fieldAccess.begin(actor, "device:write");
+            if (!"NEW_VENDOR".equals(input.mode()) || !"HIKVISION_FIRECLOUD".equals(input.driverKey()))
+                throw ApiError.bad("现场登记仅支持海康云新增新机");
+            if (tenant == null || input.placeId() == null || input.placeId().isBlank())
+                throw ApiError.bad("现场登记必须明确授权单位和位置");
+            if (!input.externalSerial().matches("[\\x21-\\x7e]{1,64}"))
+                throw ApiError.bad("新设备编号须为1-64位安全ASCII字符");
+            place(tenant, input.placeId());
+            fieldAccess.requireTenant(actor, tenant);
+            fieldAccess.requirePlace(actor, tenant, input.placeId());
+        } else {
+            guard.begin(actor, "device:write", tenant, audience);
+            if (tenant != null) {
+                if (input.placeId() != null && !input.placeId().isBlank()) {
+                    place(tenant, input.placeId());
+                    // A place target must be inside the actor's dynamic subtree; DEVICE_SET has no place authority.
+                    scopes.requirePlace(actor.user().id(), tenant, input.placeId());
+                } else {
+                    scopes.requireAll(actor.user().id(), tenant);
+                }
             }
         }
+        idem.validateKey(key);
+        boolean maintenanceLanding = Boolean.TRUE.equals(input.intoMaintenance());
+        String replacementId = blank(input.originalDeviceId());
+        String targetPointId = blank(input.pointId());
+        if (maintenanceLanding != (replacementId != null))
+            throw ApiError.bad("换机登记必须同时明确原设备和维护备机落地");
+        if (maintenanceLanding && targetPointId != null)
+            throw ApiError.bad("换机备机落地不能指定普通安装点");
         if (!input.externalSerial().matches("[\\x21-\\x7e]{1,200}")) throw ApiError.bad("设备序列号必须是1-200位安全ASCII");
         if ((input.latitude() == null) != (input.longitude() == null)) throw ApiError.bad("经纬度必须同时提供或同时留空");
         if (tenant == null && input.placeId() != null && !input.placeId().isBlank()) throw ApiError.bad("本地位置必须先确定单位，不能创建无单位归属的位置登记");
@@ -156,8 +193,8 @@ public class DeviceRegistrationService {
                 if (input.vendorUnitId() == null || input.vendorUnitId().isBlank())
                     throw ApiError.bad("官方未定义unitID省略时的默认归属；新增登记必须明确厂商unitID，不能推断未归属或默认单元");
             }
-            if (customer && !driver.configuration().configured())
-                throw ApiError.conflict("VENDOR_NOT_CONFIGURED", "厂商接入未启用或凭证不可用，客户不能发起新增登记");
+            if ((customer || field) && !driver.configuration().configured())
+                throw ApiError.conflict("VENDOR_NOT_CONFIGURED", "厂商接入未启用或凭证不可用，不能发起新增登记");
         }
         if ("MATCH_EXISTING".equals(input.mode())) {
             if (importedLedger) {
@@ -182,16 +219,22 @@ public class DeviceRegistrationService {
         if ("NEW_VENDOR".equals(input.mode()) && "HIKVISION_FIRECLOUD".equals(input.driverKey())) {
             String verificationHash = input.verificationCode() == null ? "none" : Digests.sha256(input.verificationCode());
             fingerprintParts.addAll(List.of(verificationHash, String.valueOf(input.location()),
-                String.valueOf(input.latitude()), String.valueOf(input.longitude()), String.valueOf(input.autoAddChannel())));
+                String.valueOf(input.latitude()), String.valueOf(input.longitude()), String.valueOf(input.autoAddChannel()),
+                String.valueOf(input.originalDeviceId()), String.valueOf(input.intoMaintenance()),
+                String.valueOf(input.pointId()), String.valueOf(input.pointRevision()), String.valueOf(input.confirmAdd())));
         }
         String fingerprint = idem.fingerprint(fingerprintParts);
         DeviceServiceModels.IdResult replay = idem.replay(actor.user().id(), "device-registration-create", key, fingerprint,
             DeviceServiceModels.IdResult.class);
-        if (replay != null) return customer ? rawDetail(replay.id()) : detail(actor, replay.id(), false);
-        if ("NEW_VENDOR".equals(input.mode()) && "HIKVISION_FIRECLOUD".equals(input.driverKey())
-            && jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE device_eui=? AND identity_slot='ACTIVE'",
-                Long.class, input.externalSerial()) != 0)
-            throw ApiError.conflict("DEVICE_EUI_CONFLICT", "设备标识已被使用");
+        if (replay != null) return customer || field ? rawDetail(replay.id()) : detail(actor, replay.id(), false);
+        if ("NEW_VENDOR".equals(input.mode()) && "HIKVISION_FIRECLOUD".equals(input.driverKey())) {
+            Long used = field
+                ? jdbc.queryForObject("SELECT (SELECT COUNT(*) FROM devices WHERE device_eui=?) + (SELECT COUNT(*) FROM device_aliases WHERE alias_value=?)",
+                    Long.class, input.externalSerial(), input.externalSerial())
+                : jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE device_eui=? AND identity_slot='ACTIVE'",
+                    Long.class, input.externalSerial());
+            if (used != null && used != 0) throw ApiError.conflict("DEVICE_EUI_CONFLICT", "设备编号已登记，请核对本单位维护备机或已有档案");
+        }
         if ("PRODUCT_MODEL".equals(input.mode())) catalog.requireAvailableForNewUse(input.productVersionId());
         if (jdbc.queryForObject("SELECT COUNT(*) FROM device_registrations WHERE driver_key=? AND external_serial=? AND status NOT IN ('COMMISSIONED','ABANDONED')",
                 Long.class, input.driverKey(), input.externalSerial()) != 0)
@@ -204,20 +247,21 @@ public class DeviceRegistrationService {
         String account = driver.accountFingerprint();
         OffsetDateTime now = OffsetDateTime.now(clock);
         try {
-            jdbc.update("INSERT INTO device_registrations(id,driver_key,mode,status,revision,tenant_id,place_id,product_version_id,external_device_id,external_serial,device_name,device_model,device_type,communication_type,access_mode,producter_id,product_model_id,vendor_unit_id,verification_cipher,verification_nonce,vendor_payload_cipher,location,latitude,longitude,auto_add_channel,account_fingerprint,cloud_state,local_state,created_by,created_at,updated_at) VALUES(?,?,?,'DRAFT',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'NOT_READY',?,?,?)",
+            jdbc.update("INSERT INTO device_registrations(id,driver_key,mode,status,revision,tenant_id,place_id,product_version_id,external_device_id,external_serial,device_name,device_model,device_type,communication_type,access_mode,producter_id,product_model_id,vendor_unit_id,verification_cipher,verification_nonce,vendor_payload_cipher,location,latitude,longitude,auto_add_channel,account_fingerprint,cloud_state,local_state,created_by,created_at,updated_at,landing_kind,replacement_device_id,point_id,point_revision,confirm_add) VALUES(?,?,?,'DRAFT',0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'NOT_READY',?,?,?,?,?,?,?,?)",
                 id, input.driverKey(), input.mode(), tenant, blank(input.placeId()), blank(input.productVersionId()),
                 blank(input.externalDeviceId()), input.externalSerial(), blank(input.deviceName()), blank(input.deviceModel()),
                 input.deviceType(), input.communicationType(), input.accessMode(), input.producterId(), input.productModelId(),
                 blank(input.vendorUnitId()), verification == null ? null : verification.ciphertext(),
                 verification == null ? null : verification.nonce(), vendorPayload, blank(input.location()),
-                input.latitude(), input.longitude(), input.autoAddChannel(), account, cloudState, actor.user().id(), now, now);
+                input.latitude(), input.longitude(), input.autoAddChannel(), account, cloudState, actor.user().id(), now, now,
+                maintenanceLanding ? "MAINTENANCE" : "POINT", replacementId, targetPointId, input.pointRevision(), input.confirmAdd());
         } catch (DuplicateKeyException race) {
             throw ApiError.conflict("REGISTRATION_EXISTS", "该序列号正在创建登记，请刷新后查看");
         }
         event(id, "CREATE", input.mode(), null, actor.user().id());
         audit.recordReason(actor.user().id(), tenant, "DEVICE_REGISTRATION_CREATE", id, "SUCCESS", requestId, input.mode() + " " + input.externalSerial());
         idem.save(actor.user().id(), "device-registration-create", key, fingerprint, new DeviceServiceModels.IdResult(id));
-        return customer ? rawDetail(id) : detail(actor, id, false);
+        return customer || field ? rawDetail(id) : detail(actor, id, false);
     }
 
     private void requiredVendorFields(DeviceServiceInputs.CreateRegistration input) {
@@ -293,6 +337,15 @@ public class DeviceRegistrationService {
         return detailView(registration);
     }
 
+    /** Field registration reads are authorized by the field terminal scope, never by management scopes. */
+    @Transactional(readOnly = true)
+    public DeviceServiceModels.RegistrationDetail detailForField(AuthService.Identity actor, String id) {
+        fieldAccess.require(actor, "device:read");
+        Registration registration = load(id);
+        requireFieldAccess(actor, registration);
+        return detailView(registration);
+    }
+
     private DeviceServiceModels.RegistrationDetail detailView(Registration registration) {
         String id = registration.id();
         List<DeviceServiceModels.RegistrationEvent> events = jdbc.query("SELECT * FROM device_registration_events WHERE registration_id=? ORDER BY occurred_at,id",
@@ -327,7 +380,12 @@ public class DeviceRegistrationService {
 
     public DeviceServiceModels.RegistrationDetail resume(AuthService.Identity actor, String id,
                                                          String requestId) {
-        return doResume(actor, id, requestId, "management", false);
+        return doResume(actor, id, requestId, "management", false, false);
+    }
+
+    public DeviceServiceModels.RegistrationDetail resumeForField(AuthService.Identity actor, String id,
+                                                                 String requestId) {
+        return doResume(actor, id, requestId, "field", false, true);
     }
 
     public DeviceServiceModels.CustomerRegistrationDetail resumeForCustomer(AuthService.Identity actor, String id,
@@ -338,14 +396,14 @@ public class DeviceRegistrationService {
             requireCustomerNewVendor(actor, registration.tenantId());
             customerPreflightAbsent(actor, registration);
         }
-        doResume(actor, id, requestId, "customer", true);
+        doResume(actor, id, requestId, "customer", true, false);
         return customerDetail(id);
     }
 
     private DeviceServiceModels.RegistrationDetail doResume(AuthService.Identity actor, String id,
                                                             String requestId,
-                                                            String audience, boolean customer) {
-        Pending pending = transactions.execute(status -> prepareResume(actor, id, audience, customer));
+                                                            String audience, boolean customer, boolean field) {
+        Pending pending = transactions.execute(status -> prepareResume(actor, id, audience, customer, field));
         if (pending == null) throw new IllegalStateException("Registration resume preparation failed");
         VendorLifecycleDriver.CloudResult cloud;
         if ("MATCH_EXISTING".equals(pending.registration().mode())) {
@@ -376,11 +434,18 @@ public class DeviceRegistrationService {
         return rawDetail(id);
     }
 
-    private Pending prepareResume(AuthService.Identity actor, String id, String audience, boolean customer) {
+    private Pending prepareResume(AuthService.Identity actor, String id, String audience, boolean customer, boolean field) {
         Registration snapshot = load(id);
-        if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
-        guard.begin(actor, "device:write", snapshot.tenantId(), audience);
+        if (field) {
+            requireFieldAccess(actor, snapshot);
+            coordination.lock();
+            fieldAccess.begin(actor, "device:write");
+        } else {
+            if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
+            guard.begin(actor, "device:write", snapshot.tenantId(), audience);
+        }
         Registration registration = loadForUpdate(id);
+        if (field) requireFieldAccess(actor, registration);
         if (snapshot.tenantId() != null && !snapshot.tenantId().equals(registration.tenantId()))
             throw ApiError.conflict("REGISTRATION_CHANGED", "登记归属已变化，请刷新");
         if (customer && "NEW_VENDOR".equals(registration.mode())) requireCustomerNewVendor(actor, registration.tenantId());
@@ -458,7 +523,12 @@ public class DeviceRegistrationService {
 
     public DeviceServiceModels.RegistrationDetail reconcile(AuthService.Identity actor, String id,
                                                            String requestId) {
-        return doReconcile(actor, id, requestId, "management", false);
+        return doReconcile(actor, id, requestId, "management", false, false);
+    }
+
+    public DeviceServiceModels.RegistrationDetail reconcileForField(AuthService.Identity actor, String id,
+                                                                   String requestId) {
+        return doReconcile(actor, id, requestId, "field", false, true);
     }
 
     public DeviceServiceModels.CustomerRegistrationDetail reconcileForCustomer(AuthService.Identity actor, String id,
@@ -466,14 +536,14 @@ public class DeviceRegistrationService {
         Registration registration = load(id);
         requireCustomerAccess(actor, registration);
         if ("NEW_VENDOR".equals(registration.mode())) requireCustomerNewVendor(actor, registration.tenantId());
-        doReconcile(actor, id, requestId, "customer", true);
+        doReconcile(actor, id, requestId, "customer", true, false);
         return customerDetail(id);
     }
 
     private DeviceServiceModels.RegistrationDetail doReconcile(AuthService.Identity actor, String id,
                                                                String requestId,
-                                                               String audience, boolean customer) {
-        Pending pending = transactions.execute(status -> prepareReconcile(actor, id, audience, customer));
+                                                               String audience, boolean customer, boolean field) {
+        Pending pending = transactions.execute(status -> prepareReconcile(actor, id, audience, customer, field));
         if (pending == null) throw new IllegalStateException("Registration reconcile preparation failed");
         VendorLifecycleDriver.LookupResult lookup;
         if (pending.importedLedger()) {
@@ -563,11 +633,18 @@ public class DeviceRegistrationService {
             "旧平台详情已核对EUI与台账ID，且本平台导入台账精确匹配；远端查询使用当前配置账号指纹");
     }
 
-    private Pending prepareReconcile(AuthService.Identity actor, String id, String audience, boolean customer) {
+    private Pending prepareReconcile(AuthService.Identity actor, String id, String audience, boolean customer, boolean field) {
         Registration snapshot = load(id);
-        if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
-        guard.begin(actor, "device:write", snapshot.tenantId(), audience);
+        if (field) {
+            requireFieldAccess(actor, snapshot);
+            coordination.lock();
+            fieldAccess.begin(actor, "device:write");
+        } else {
+            if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
+            guard.begin(actor, "device:write", snapshot.tenantId(), audience);
+        }
         Registration registration = loadForUpdate(id);
+        if (field) requireFieldAccess(actor, registration);
         if (snapshot.tenantId() != null && !snapshot.tenantId().equals(registration.tenantId()))
             throw ApiError.conflict("REGISTRATION_CHANGED", "登记归属已变化，请刷新");
         if ("PRODUCT_MODEL".equals(registration.mode()))
@@ -594,7 +671,14 @@ public class DeviceRegistrationService {
     public DeviceServiceModels.RegistrationDetail commission(AuthService.Identity actor, String id, String key,
                                                              DeviceServiceInputs.CommissionRegistration input,
                                                              String requestId) {
-        return doCommission(actor, id, key, input, requestId, "management", false);
+        return doCommission(actor, id, key, input, requestId, "management", false, false);
+    }
+
+    @Transactional
+    public DeviceServiceModels.RegistrationDetail commissionForField(AuthService.Identity actor, String id, String key,
+                                                                     DeviceServiceInputs.CommissionRegistration input,
+                                                                     String requestId) {
+        return doCommission(actor, id, key, input, requestId, "field", false, true);
     }
 
     @Transactional
@@ -606,21 +690,72 @@ public class DeviceRegistrationService {
             throw ApiError.forbidden("客户只能验收本单位登记");
         Registration registration = load(id);
         if ("NEW_VENDOR".equals(registration.mode())) requireCustomerNewVendor(actor, tenant);
-        doCommission(actor, id, key, input, requestId, "customer", true);
+        doCommission(actor, id, key, input, requestId, "customer", true, false);
         return customerDetail(id);
     }
 
+    private record OriginalDevice(String deviceId, String tenantId, String placeId, String pointId,
+                                  String address, long revision, String serial) { }
+
     private DeviceServiceModels.RegistrationDetail doCommission(AuthService.Identity actor, String id, String key,
                                                                 DeviceServiceInputs.CommissionRegistration input,
-                                                                String requestId, String audience, boolean customer) {
+                                                                String requestId, String audience, boolean customer,
+                                                                boolean field) {
         Registration snapshot = load(id);
-        if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
+        if (field) requireFieldAccess(actor, snapshot);
+        else if (customer) requireCustomerAccess(actor, snapshot); else requireAccess(actor, snapshot, true);
         coordination.lock();
-        guard.begin(actor, "device:write", input.tenantId(), audience);
+        if (field) fieldAccess.begin(actor, "device:write");
+        else guard.begin(actor, "device:write", input.tenantId(), audience);
         idem.validateKey(key);
         Registration registration = loadForUpdate(id);
-        if (registration.tenantId() != null && !registration.tenantId().equals(input.tenantId()))
-            throw ApiError.conflict("REGISTRATION_TENANT_CHANGED", "登记单位已确定，不能用其他单位验收");
+        if (field) requireFieldAccess(actor, registration);
+        if (field) {
+            if (blank(input.existingDeviceId()) != null || input.existingDeviceRevision() != null)
+                throw ApiError.bad("现场验收不能关联其他已有设备或借用导入台账");
+            if (blank(input.productVersionId()) != null)
+                throw ApiError.bad("现场验收产品版本由已核实型号配置决定");
+        }
+        String tenant = input.tenantId();
+        String placeId = input.placeId();
+        String pointId = blank(input.pointId()) != null ? input.pointId() : registration.pointId();
+        Long pointRevision = input.pointRevision() != null ? input.pointRevision() : registration.pointRevision();
+        Boolean confirmAdd = input.confirmAdd() != null ? input.confirmAdd() : registration.confirmAdd();
+        boolean stock = "MAINTENANCE".equals(registration.landingKind()) || Boolean.TRUE.equals(input.intoMaintenance());
+        String replacementId = null;
+        if (stock) {
+            replacementId = blank(registration.replacementDeviceId()) != null
+                ? registration.replacementDeviceId() : blank(input.originalDeviceId());
+            if (replacementId == null) throw ApiError.bad("换机备机登记必须明确原设备");
+            if (registration.replacementDeviceId() != null && blank(input.originalDeviceId()) != null
+                && !registration.replacementDeviceId().equals(blank(input.originalDeviceId())))
+                throw ApiError.conflict("REGISTRATION_TARGET_CHANGED", "登记单所属原设备与本次不一致");
+            if (pointId != null) throw ApiError.bad("换机备机落地不能指定普通安装点");
+            OriginalDevice original = validateOriginalDevice(actor, field, replacementId, input.expectedRevision());
+            tenant = original.tenantId();
+            placeId = original.placeId();
+            if (registration.tenantId() != null && !registration.tenantId().equals(tenant))
+                throw ApiError.conflict("REGISTRATION_TENANT_CHANGED", "登记单位与原设备实际归属不一致");
+            if (registration.placeId() != null && !registration.placeId().equals(placeId))
+                throw ApiError.conflict("REGISTRATION_TARGET_CHANGED", "原设备安装点已变化，不能用原登记单转入维护备机");
+            if (input.tenantId() != null && !input.tenantId().isBlank() && !input.tenantId().equals(tenant))
+                throw ApiError.bad("单位必须取自原设备实际归属");
+            if (input.placeId() != null && !input.placeId().isBlank() && !input.placeId().equals(placeId))
+                throw ApiError.conflict("ORIGINAL_POINT_CHANGED", "安装点必须取自原设备实际安装点，请重新核对");
+        } else {
+            if (registration.replacementDeviceId() != null || "MAINTENANCE".equals(registration.landingKind()))
+                throw ApiError.conflict("REGISTRATION_TARGET_MISMATCH", "该登记单为换机备机登记，不能按普通新增验收");
+            if (tenant == null || tenant.isBlank() || placeId == null || placeId.isBlank())
+                throw ApiError.bad("本地验收必须明确单位与位置");
+            if (registration.tenantId() != null && !registration.tenantId().equals(tenant))
+                throw ApiError.conflict("REGISTRATION_TENANT_CHANGED", "登记单位已确定，不能用其他单位验收");
+            if (registration.placeId() != null && !registration.placeId().equals(placeId))
+                throw ApiError.conflict("REGISTRATION_PLACE_CHANGED", "登记位置已确定，不能改用其他位置验收");
+            place(tenant, placeId);
+            if (field) fieldAccess.requirePlace(actor, tenant, placeId);
+            else scopes.requirePlace(actor.user().id(), tenant, placeId);
+            if (pointId != null) validatePointTarget(tenant, placeId, pointId, pointRevision, confirmAdd, input.address());
+        }
         if (customer && "PRODUCT_MODEL".equals(registration.mode()))
             throw ApiError.conflict("CUSTOMER_REGISTRATION_MODE", "客户不能使用产品模型登记");
         if ("COMMISSIONED".equals(registration.status())) return rawDetail(id);
@@ -629,7 +764,7 @@ public class DeviceRegistrationService {
         if ("VENDOR_PLATFORM".equals(drivers.require(registration.driverKey()).mode())
             && !"SUCCEEDED".equals(registration.cloudState()))
             throw ApiError.conflict("REGISTRATION_CLOUD_REQUIRED", "必须先完成并核对云端步骤，才能本地验收");
-        String placeName = place(input.tenantId(), input.placeId());
+        String placeName = stock ? null : place(tenant, placeId);
         IntegrationDriver commissionDriver = drivers.require(registration.driverKey());
         if ("VENDOR_PLATFORM".equals(commissionDriver.mode())) {
             String currentAccount = commissionDriver.accountFingerprint();
@@ -641,12 +776,13 @@ public class DeviceRegistrationService {
             && lifecycle.supportsImportedLedgerAssociation() && "MATCH_EXISTING".equals(registration.mode());
         boolean nativeHikCreate = "NEW_VENDOR".equals(registration.mode())
             && "HIKVISION_FIRECLOUD".equals(registration.driverKey());
+        String requestedVersion = blank(input.productVersionId()) != null
+            ? input.productVersionId() : registration.productVersionId();
         PublishedVersionCatalog.PublishedVersion version = null;
-        if (!importedAssociation && (!nativeHikCreate || (input.productVersionId() != null
-                && !input.productVersionId().isBlank()))) {
-            if (input.productVersionId() == null || input.productVersionId().isBlank())
+        if (!importedAssociation && (!nativeHikCreate || (requestedVersion != null && !requestedVersion.isBlank()))) {
+            if (requestedVersion == null || requestedVersion.isBlank())
                 throw ApiError.bad("本地验收必须选择已发布产品版本");
-            version = catalog.requireAvailableForNewUse(input.productVersionId());
+            version = catalog.requireAvailableForNewUse(requestedVersion);
         }
         String deviceId;
         String versionId;
@@ -654,26 +790,73 @@ public class DeviceRegistrationService {
             Association association = associateImported(actor, registration, input);
             deviceId = association.deviceId();
             versionId = association.productVersionId();
-            if (input.productVersionId() != null && !input.productVersionId().isBlank()
-                && !input.productVersionId().equals(versionId))
+            if (requestedVersion != null && !requestedVersion.isBlank()
+                && !requestedVersion.equals(versionId))
                 throw ApiError.conflict("IMPORTED_VERSION_IMMUTABLE",
                     "已导入旧台账资产保留导入时产品身份；没有固定版本的导入资产不能在验收时伪造产品版本");
         } else if ("MATCH_EXISTING".equals(registration.mode())) {
             deviceId = linkExisting(actor, registration, input, customer);
             versionId = version.id();
         } else {
-            scopes.requirePlace(actor.user().id(), input.tenantId(), input.placeId());
-            deviceId = createLocal(actor, registration, input, version, placeName);
+            if (!stock) {
+                if (field) fieldAccess.requirePlace(actor, tenant, placeId);
+                else scopes.requirePlace(actor.user().id(), tenant, placeId);
+            }
+            deviceId = stock
+                ? createLocalStock(actor, registration, input, version, tenant)
+                : createLocal(actor, registration, input, version, placeName, tenant, placeId, pointId, pointRevision, confirmAdd);
             versionId = version == null ? null : version.id();
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
-        int changed = jdbc.update("UPDATE device_registrations SET status='COMMISSIONED',tenant_id=?,place_id=?,product_version_id=?,device_id=?,local_state='SUCCEEDED',acceptance_note=?,revision=revision+1,updated_at=?,commissioned_at=? WHERE id=? AND revision=?",
-            input.tenantId(), input.placeId(), versionId, deviceId, input.acceptanceNote().trim(), now, now, id,
-            registration.revision());
+        int changed = jdbc.update("UPDATE device_registrations SET status='COMMISSIONED',tenant_id=?,place_id=?,product_version_id=?,device_id=?,landing_kind=?,replacement_device_id=?,point_id=?,point_revision=?,confirm_add=?,local_state='SUCCEEDED',acceptance_note=?,revision=revision+1,updated_at=?,commissioned_at=? WHERE id=? AND revision=?",
+            tenant, placeId, versionId, deviceId, stock ? "MAINTENANCE" : "POINT",
+            stock ? replacementId : null, stock ? null : pointId, stock ? null : pointRevision,
+            stock ? null : confirmAdd, input.acceptanceNote().trim(), now, now, id, registration.revision());
         if (changed != 1) throw ApiError.conflict("REVISION_CONFLICT", "登记已更新，请刷新");
-        event(id, "LOCAL_COMMISSION", "SUCCEEDED", json.createObjectNode().put("device_id", deviceId).put("product_version_id", versionId).toString(), actor.user().id());
-        audit.recordReason(actor.user().id(), input.tenantId(), "DEVICE_REGISTRATION_COMMISSION", id, "SUCCESS", requestId, input.acceptanceNote());
+        ObjectNode detail = json.createObjectNode().put("device_id", deviceId).put("product_version_id", versionId)
+            .put("landing_kind", stock ? "MAINTENANCE" : "POINT");
+        event(id, "LOCAL_COMMISSION", "SUCCEEDED", detail.toString(), actor.user().id());
+        audit.recordReason(actor.user().id(), tenant, "DEVICE_REGISTRATION_COMMISSION", id, "SUCCESS", requestId, input.acceptanceNote());
         return rawDetail(id);
+    }
+
+    private OriginalDevice validateOriginalDevice(AuthService.Identity actor, boolean field, String deviceId, Long expectedRevision) {
+        var rows = jdbc.query("SELECT id,tenant_id,revision,archived_at,is_simulated,device_eui FROM devices WHERE id=?",
+            (rs, n) -> new Object[]{rs.getString(1), rs.getString(2), rs.getLong(3),
+                rs.getObject(4, OffsetDateTime.class), rs.getBoolean(5), rs.getString(6)}, deviceId);
+        if (rows.isEmpty()) throw ApiError.missing();
+        Object[] row = rows.getFirst();
+        String tenant = (String) row[1];
+        if (row[3] != null || Boolean.TRUE.equals(row[4]))
+            throw ApiError.conflict("ORIGINAL_DEVICE_UNAVAILABLE", "原设备已归档或不是可用真实设备");
+        if (field) fieldAccess.requireDevice(actor, tenant, deviceId);
+        else scopes.requireDevice(actor.user().id(), tenant, deviceId);
+        if (expectedRevision != null && ((Number) row[2]).longValue() != expectedRevision)
+            throw ApiError.conflict("REVISION_CONFLICT", "原设备已变化，请重新核对");
+        var current = InstallationHistory.current(jdbc, tenant, deviceId);
+        if (current == null || current.pointId() == null)
+            throw ApiError.conflict("POINT_REQUIRED", "原设备安装点未确认，不能登记换机备机");
+        var point = InstallationHistory.point(jdbc, tenant, current.pointId(), false);
+        if (point.retiredAt() != null) throw ApiError.conflict("ORIGINAL_POINT_CHANGED", "原设备安装点已撤销，请重新核对");
+        if (field) fieldAccess.requirePlace(actor, tenant, point.placeId());
+        else scopes.requirePlace(actor.user().id(), tenant, point.placeId());
+        return new OriginalDevice(deviceId, tenant, point.placeId(), point.id(), point.address(),
+            ((Number) row[2]).longValue(), (String) row[5]);
+    }
+
+    private void validatePointTarget(String tenant, String placeId, String pointId, Long pointRevision,
+                                     Boolean confirmAdd, String address) {
+        var point = InstallationHistory.point(jdbc, tenant, pointId, false);
+        if (point.retiredAt() != null) throw ApiError.missing();
+        if (!point.placeId().equals(placeId)) throw ApiError.bad("安装点不属于所选位置");
+        if (address != null && !address.isBlank() && !address.trim().equals(point.address()))
+            throw ApiError.bad("安装地址与所选安装点不一致");
+        if (point.locked()) throw ApiError.conflict("POINT_LOCKED", "安装点已锁定，只允许原点等量换机");
+        if (point.activeCount() > 0 && !Boolean.TRUE.equals(confirmAdd))
+            throw ApiError.conflict("POINT_OCCUPIED", "已有在用设备，请确认增装");
+        if (pointRevision == null) throw ApiError.bad("选择已有安装点必须提供点位版本");
+        if (point.revision() != pointRevision)
+            throw ApiError.conflict("REVISION_CONFLICT", "安装点已变化，请重新核对");
     }
 
     private record Association(String deviceId, String productVersionId) { }
@@ -732,7 +915,8 @@ public class DeviceRegistrationService {
 
     private String createLocal(AuthService.Identity actor, Registration registration,
                                DeviceServiceInputs.CommissionRegistration input,
-                               PublishedVersionCatalog.PublishedVersion version, String placeName) {
+                               PublishedVersionCatalog.PublishedVersion version, String placeName,
+                               String tenant, String placeId, String pointId, Long pointRevision, Boolean confirmAdd) {
         String eui = registration.externalSerial();
         if ("NEW_VENDOR".equals(registration.mode()) && version != null && registration.deviceModel() != null
             && !registration.deviceModel().equals(version.model()))
@@ -744,6 +928,14 @@ public class DeviceRegistrationService {
                 ? (version == null ? registration.deviceModel() : version.productName()) : registration.deviceName())
             : input.deviceName().trim();
         String address = input.address() == null ? (registration.location() == null ? "" : registration.location()) : input.address().trim();
+        if (pointId != null) {
+            var point = InstallationHistory.point(jdbc, tenant, pointId, false);
+            if (point.retiredAt() != null) throw ApiError.missing();
+            if (!point.placeId().equals(placeId)) throw ApiError.bad("安装点不属于所选位置");
+            if (!address.isBlank() && !address.equals(point.address()))
+                throw ApiError.bad("安装地址与所选安装点不一致");
+            address = point.address();
+        }
         String model = version == null ? registration.deviceModel() : version.model();
         String productId = version == null ? null : version.productId();
         String productVersionId = version == null ? null : version.id();
@@ -751,20 +943,67 @@ public class DeviceRegistrationService {
         Long versionNumber = version == null ? null : version.versionNumber();
         String deviceId = UUID.randomUUID().toString();
         OffsetDateTime now = OffsetDateTime.now(clock);
-        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,system_type,device_category,ownership_from) VALUES(?,?,?,?,?,?,?,'UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?,?,?)",
-            deviceId, input.tenantId(), name, eui, model, address, input.placeId(), productId,
-            productVersionId, productName, versionNumber, input.systemType(), input.deviceCategory(), now);
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,system_type,device_category,ownership_from,latitude,longitude) VALUES(?,?,?,?,?,?,?,'UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?,?,?,?,?)",
+            deviceId, tenant, name, eui, model, address, placeId, productId,
+            productVersionId, productName, versionNumber, input.systemType(), input.deviceCategory(), now,
+            registration.latitude(), registration.longitude());
         jdbc.update("INSERT INTO device_place_history(id,device_id,tenant_id,action,to_place_id,to_place_name,revision_after,actor_id,occurred_at) VALUES(?,?,?,'REGISTER',?,?,0,?,?)",
-            UUID.randomUUID().toString(), deviceId, input.tenantId(), input.placeId(), placeName, actor.user().id(), now);
+            UUID.randomUUID().toString(), deviceId, tenant, placeId, placeName, actor.user().id(), now);
+        if (pointId != null)
+            InstallationHistory.attach(jdbc,tenant,deviceId,actor.user().id(),now,pointId,pointRevision,Boolean.TRUE.equals(confirmAdd));
+        else
+            InstallationHistory.register(jdbc,tenant,deviceId,actor.user().id(),now);
+        com.fireplatform.shared.FieldMaintenance.added(jdbc,actor.user().id(),tenant,deviceId);
         if (version != null)
             jdbc.update("INSERT INTO device_version_history(id,device_id,tenant_id,from_version_id,to_version_id,reason,actor_id,occurred_at) VALUES(?,?,?,NULL,?,'COMMISSION',?,?)",
-                UUID.randomUUID().toString(), deviceId, input.tenantId(), version.id(), actor.user().id(), now);
+                UUID.randomUUID().toString(), deviceId, tenant, version.id(), actor.user().id(), now);
         if ("NEW_VENDOR".equals(registration.mode())) {
             IntegrationDriver driver = drivers.require(registration.driverKey());
             if (driver instanceof VendorLifecycleDriver lifecycle && lifecycle.supportsImportedLedgerAssociation())
-                linkLegacyVendorSource(actor, registration, deviceId, input.tenantId());
+                linkLegacyVendorSource(actor, registration, deviceId, tenant);
             else
-                linkVendorSource(actor, registration, deviceId, now, input.tenantId());
+                linkVendorSource(actor, registration, deviceId, now, tenant);
+        }
+        return deviceId;
+    }
+
+    /**
+     * Lands a cloud-registered new device into the unit's MAINTENANCE stock. This must not install it at a
+     * point or append the ordinary ADD maintenance fact: the subsequent replacement records that one fact.
+     */
+    private String createLocalStock(AuthService.Identity actor, Registration registration,
+                                    DeviceServiceInputs.CommissionRegistration input,
+                                    PublishedVersionCatalog.PublishedVersion version, String tenant) {
+        String eui = registration.externalSerial();
+        if ("NEW_VENDOR".equals(registration.mode()) && version != null && registration.deviceModel() != null
+            && !registration.deviceModel().equals(version.model()))
+            throw ApiError.conflict("PRODUCT_MODEL_MISMATCH", "所选产品版本型号与厂商型号不一致；请选择匹配的具体版本，不能借用其他型号能力");
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE device_eui=? AND identity_slot='ACTIVE'", Long.class, eui) != 0)
+            throw ApiError.conflict("DEVICE_EUI_CONFLICT", "设备标识已被使用");
+        String name = input.deviceName() == null || input.deviceName().isBlank()
+            ? (registration.deviceName() == null || registration.deviceName().isBlank() ? eui : registration.deviceName())
+            : input.deviceName().trim();
+        String model = version == null ? registration.deviceModel() : version.model();
+        String productId = version == null ? null : version.productId();
+        String productVersionId = version == null ? null : version.id();
+        String productName = version == null ? null : version.productName();
+        Long versionNumber = version == null ? null : version.versionNumber();
+        String deviceId = UUID.randomUUID().toString();
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,assignment_kind,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,system_type,device_category,ownership_from) VALUES(?,?,?,?,?,'',NULL,'MAINTENANCE','UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?,?,?)",
+            deviceId, tenant, name, eui, model, productId, productVersionId, productName, versionNumber,
+            input.systemType(), input.deviceCategory(), now);
+        InstallationHistory.open(jdbc,tenant,deviceId,"MAINTENANCE",null,null,null,actor.user().id(),now,
+            "REGISTER",UUID.randomUUID().toString(),null);
+        if (version != null)
+            jdbc.update("INSERT INTO device_version_history(id,device_id,tenant_id,from_version_id,to_version_id,reason,actor_id,occurred_at) VALUES(?,?,?,NULL,?,'COMMISSION',?,?)",
+                UUID.randomUUID().toString(), deviceId, tenant, version.id(), actor.user().id(), now);
+        if ("NEW_VENDOR".equals(registration.mode())) {
+            IntegrationDriver driver = drivers.require(registration.driverKey());
+            if (driver instanceof VendorLifecycleDriver lifecycle && lifecycle.supportsImportedLedgerAssociation())
+                linkLegacyVendorSource(actor, registration, deviceId, tenant);
+            else
+                linkVendorSource(actor, registration, deviceId, now, tenant);
         }
         return deviceId;
     }
@@ -917,6 +1156,27 @@ public class DeviceRegistrationService {
     }
 
     // ---------------- helpers ----------------
+
+    /** Field reads/writes use only the independent field grants; device stock browse is never implied. */
+    private void requireFieldAccess(AuthService.Identity actor, Registration registration) {
+        fieldAccess.require(actor, "device:read");
+        String tenant = registration.tenantId();
+        if (tenant == null || tenant.isBlank()) throw ApiError.missing();
+        if (registration.replacementDeviceId() != null) {
+            fieldAccess.requireDevice(actor, tenant, registration.replacementDeviceId());
+            var current = InstallationHistory.current(jdbc, tenant, registration.replacementDeviceId());
+            if (current != null && current.placeId() != null)
+                fieldAccess.requirePlace(actor, tenant, current.placeId());
+            else if (registration.placeId() != null)
+                fieldAccess.requirePlace(actor, tenant, registration.placeId());
+            else
+                fieldAccess.requireTenant(actor, tenant);
+        } else if (registration.placeId() != null) {
+            fieldAccess.requirePlace(actor, tenant, registration.placeId());
+        } else {
+            fieldAccess.requireTenant(actor, tenant);
+        }
+    }
 
     private String place(String tenant, String placeId) {
         var names = jdbc.query("SELECT name FROM places WHERE id=? AND tenant_id=? AND archived_at IS NULL",
@@ -1114,7 +1374,9 @@ public class DeviceRegistrationService {
             rs.getString("account_fingerprint"), rs.getString("cloud_state"), rs.getString("cloud_result_json"),
             rs.getString("local_state"), rs.getString("acceptance_note"), rs.getString("created_by"),
             rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
-            rs.getObject("commissioned_at", OffsetDateTime.class));
+            rs.getObject("commissioned_at", OffsetDateTime.class), rs.getString("landing_kind"),
+            rs.getString("replacement_device_id"), rs.getString("point_id"),
+            rs.getObject("point_revision", Long.class), rs.getObject("confirm_add", Boolean.class));
     }
 
     private static DeviceServiceModels.RegistrationSummary summary(java.sql.ResultSet rs) throws java.sql.SQLException {

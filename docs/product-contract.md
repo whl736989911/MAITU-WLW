@@ -6,7 +6,7 @@
 
 新增product领域，依赖configuration/identity/shared；device可以调用product公开PublishedVersionCatalog读取不可变版本快照，product不得引用device/alarm。各域仅写自己的表。追加V4，不改V1/V2/V3。为受保护bootstrap根账号补新权限，普通用户不自动提权。
 
-权限：products:read、products:write、products:publish、device:write、device:migrate，仅PLATFORM catalog；原device:read双端不变。管理写操作继续actor_password二次验证、Idempotency-Key、revision、事务审计与当前DB授权检查。产品全局页不要求tenant，设备写入必须显式已授权且启用的tenant。客户本轮仅看单位设备，不开放开户/迁移。
+权限：products:read、products:write、products:publish、device:write、device:migrate，仅PLATFORM catalog；原device:read双端不变。管理写操作继续校验Idempotency-Key、revision、事务审计与当前DB授权检查。产品全局页不要求tenant，设备写入必须显式已授权且启用的tenant。客户本轮仅看单位设备，不开放开户/迁移。
 
 ## 产品与版本
 
@@ -35,14 +35,14 @@ test返回{version_id,revision,passed,results:[{name,passed,event_type,battery_p
 ## 产品端点（管理端，全局）
 
 GET /api/management/products?page=1&keyword= -> Page<Product>，products:read。
-POST 同路径 {name,manufacturer,model,description,actor_password} -> Product，products:write。
+POST 同路径 {name,manufacturer,model,description} -> Product，products:write。
 GET /api/management/products/{id}/versions -> {items:Version[]}，products:read。
-POST .../versions {base_version_id:null|string,actor_password} -> Version，products:write；null生成上面规范的可编辑默认草稿和PENDING能力，不自动生成通过证据。非null必须同产品，复制成新草稿，不复制发布/测试通过状态。
-PUT /api/management/product-versions/{id} {expected_revision,schema,capabilities,actor_password} -> Version，products:write且DRAFT。
-POST .../{id}/test {expected_revision,samples,actor_password} -> 测试结果，products:write且DRAFT。成功保存测试证据时revision递增一次，返回revision；失败结果也递增并记录，发布必须取最新revision。
-POST .../{id}/publish {expected_revision,actor_password} -> Version，products:publish且DRAFT，必须有效证据。发布revision递增并不可逆；重试同key返回原结果，不能再次写入。发布后test/edit也409 VERSION_IMMUTABLE（可读取原证据），不能偷偷变更已发布版本。
+POST .../versions {base_version_id:null|string} -> Version，products:write；null生成上面规范的可编辑默认草稿和PENDING能力，不自动生成通过证据。非null必须同产品，复制成新草稿，不复制发布/测试通过状态。
+PUT /api/management/product-versions/{id} {expected_revision,schema,capabilities} -> Version，products:write且DRAFT。
+POST .../{id}/test {expected_revision,samples} -> 测试结果，products:write且DRAFT。成功保存测试证据时revision递增一次，返回revision；失败结果也递增并记录，发布必须取最新revision。
+POST .../{id}/publish {expected_revision} -> Version，products:publish且DRAFT，必须有效证据。发布revision递增并不可逆；重试同key返回原结果，不能再次写入。发布后test/edit也409 VERSION_IMMUTABLE（可读取原证据），不能偷偷变更已发布版本。
 
-所有写操作200、错误与P2一致，重复/冲突409，非法结构400；错误不得泄露payload/actor_password。产品不存在404。列表分页使用集中默认和边界，不在前端散落条数。
+所有写操作200、错误与P2一致，重复/冲突409，非法结构400；错误不得泄露payload。产品不存在404。列表分页使用集中默认和边界，不在前端散落条数。
 
 ## 正式设备
 
@@ -50,9 +50,9 @@ DeviceRow保留原字段，增加product_id,product_version_id,product_name,vers
 
 V4必须使devices.physical_state支持UNKNOWN，不能把新设备落库为NORMAL再仅UI遮掩。可用兼容H2/PG的rename旧列→新增正确约束列→复制旧状态→drop旧列方式移除旧匿名CHECK；旧NORMAL/FIRE数据不变。报警表仍只记录已发生火警状态，不为开户创建报警。
 
-POST /api/management/devices {name,device_eui,address,place_id,product_version_id,is_simulated:false|true,actor_password} -> DeviceRow，device:write；仅已发布版本可注册；EUI/标识继续平台唯一、安全ASCII上限64，不假设所有品牌都16位十六进制。默认真实设备，模拟标记必须明确创建且此后不可改。自2026-11-05起，`place_id` 必填、最长64字符，必须指向当前单位的既有位置；HTTP 与服务层均拒绝省略、null、空白、超长、不存在及跨单位位置，不创建设备、成功回执或绑定历史，也不自动选择默认位置。有效位置写入设备行，并参与开户幂等指纹。创建事务写一条from_version_id=null、to_version_id=所选版本、reason=REGISTER的初始绑定历史；旧种子不补造未知历史。不能通过模拟入口更改真实设备，既有门禁保留。
-PUT /api/management/devices/{id} {name,address,place_id?,expected_revision,actor_password} -> DeviceRow，device:write；允许同单位内调整所属位置；省略位置时保留原值，不清空位置。不改EUI/tenant/版本/物理状态/来源标记。数据库非空迁移不在本次开户合同切换范围。
-POST /api/management/devices/{id}/migrate-version {product_version_id,expected_revision,reason,actor_password} -> DeviceRow，device:migrate；目标必须PUBLISHED，同产品版本（旧未绑定演示设备允许显式首次绑定），同版本请求409。必须写版本绑定历史（from/to/actor/时间/reason），事务内CAS。
+POST /api/management/devices {name,device_eui,address,place_id,product_version_id} -> DeviceRow，device:write；仅已发布版本可注册；EUI/标识继续平台唯一、安全ASCII上限64，不假设所有品牌都16位十六进制。自2026-11-05起，`place_id` 必填、最长64字符，必须指向当前单位的既有位置；HTTP 与服务层均拒绝省略、null、空白、超长、不存在及跨单位位置，不创建设备、成功回执或绑定历史，也不自动选择默认位置。有效位置写入设备行，并参与开户幂等指纹。创建事务写一条from_version_id=null、to_version_id=所选版本、reason=REGISTER的初始绑定历史；旧种子不补造未知历史。不能通过模拟入口更改真实设备，既有门禁保留。
+PUT /api/management/devices/{id} {name,address,place_id?,expected_revision} -> DeviceRow，device:write；允许同单位内调整所属位置；省略位置时保留原值，不清空位置。不改EUI/tenant/版本/物理状态/来源标记。数据库非空迁移不在本次开户合同切换范围。
+POST /api/management/devices/{id}/migrate-version {product_version_id,expected_revision,reason} -> DeviceRow，device:migrate；目标必须PUBLISHED，同产品版本（旧未绑定演示设备允许显式首次绑定），同版本请求409。必须写版本绑定历史（from/to/actor/时间/reason），事务内CAS。
 GET /api/management/devices/{id}/version-history -> {items:[{id,from_version_id,to_version_id,reason,actor_id,occurred_at}]}，device:read+当前tenant；不返回其它单位对象。
 
 设备revision统一代表整行：每次新模拟消息改变物理状态/最后上报时间也递增，重复消息不递增；编辑/迁移需重新读取当前revision，冲突必须刷新重开。
@@ -73,7 +73,7 @@ GET /api/management/devices/{id}/version-history -> {items:[{id,from_version_id,
 
 增加管理端“产品模板”全局页，产品创建、版本列表/草稿编辑（可先结构化JSON编辑器）、合成样例测试结果、明确发布确认。能力三态独立显示，PENDING不能画成支持；错误/未知/缺失电量真实显示。样例编辑不预填任何真实厂商代码，用上述合成FIRE/RECOVERY样例；完整四类测试可提供示例集合，但必须用户显式运行并检查。
 
-设备页管理端按权限提供开户、元数据编辑、版本迁移/历史抽屉；客户无写动作。产品/已发布版本从真实API选择，开户必须显式选择具体版本，不能默认“永远最新”。actor_password只在二次确认步骤，本地表单状态、关闭/切tenant销毁、失败重输不换同一业务key。409刷新重开，复用P2敏感动作机制。新设备UNKNOWN/未激活/待联调不画绿正常。
+设备页管理端按权限提供开户、元数据编辑、版本迁移/历史抽屉；客户无写动作。产品/已发布版本从真实API选择，开户必须显式选择具体版本，不能默认“永远最新”。409刷新重开，复用P2敏感动作机制。新设备UNKNOWN/未激活/待联调不画绿正常。
 
 ## 验证出口
 
@@ -83,9 +83,9 @@ GET /api/management/devices/{id}/version-history -> {items:[{id,from_version_id,
 
 新增管理端 `GET /api/management/places/{id}/move-preview?target_parent_id=…` 与 `POST /api/management/places/{id}/move`。明确 `X-Tenant-Id`，同时具有 `units:read`、`units:write` 和该单位完整设备范围；客户令牌不能借此调用管理接口。目标父位置省略/空白表示本单位根层；自身、后代或外单位父位置拒绝。
 
-预览返回 `{place,target_parent,places_count,devices_count,snapshot}`；位置数包含自身和全部后代，设备数由后台完整集合计算，包含挂载在后代及已归档的设备，不是当前页统计。快照覆盖子树成员/版本、设备挂载/版本及原/目标祖先链。提交体为 `{target_parent_id,expected_revision,snapshot,reason,actor_password}`，另需 `Idempotency-Key`。返回 `{place,places_count,devices_count,changed}`。
+预览返回 `{place,target_parent,places_count,devices_count,snapshot}`；位置数包含自身和全部后代，设备数由后台完整集合计算，包含挂载在后代及已归档的设备，不是当前页统计。快照覆盖子树成员/版本、设备挂载/版本及原/目标祖先链。提交体为 `{target_parent_id,expected_revision,snapshot,reason}`，另需 `Idempotency-Key`。返回 `{place,places_count,devices_count,changed}`。
 
-提交在既有管理写锁下重新核验权限、密码、版本和快照；范围变更拒绝并要求重读，不半搬子树。相同请求重放先取原回执，不用已变化的当前快照误拒重放；同父目标不增加位置版本。仅改根节点父关系，设备ID和 `place_id`、旧报警、设备位置履历与授权保持不变；有审计及幂等回执，不伪造每台设备物理移位。既有位置元数据更新若改变父位置，同样要求完整设备范围，普通改名不额外要求设备全量权限。
+提交在既有管理写锁下重新核验权限、版本和快照；范围变更拒绝并要求重读，不半搬子树。相同请求重放先取原回执，不用已变化的当前快照误拒重放；同父目标不增加位置版本。仅改根节点父关系，设备ID和 `place_id`、旧报警、设备位置履历与授权保持不变；有审计及幂等回执，不伪造每台设备物理移位。既有位置元数据更新若改变父位置，同样要求完整设备范围，普通改名不额外要求设备全量权限。
 
 页面就近新增下级、编辑及删除空位置；改父关系使用独立整体移动预览。设备行单台移位仍通过既有 `batch-move` 事务写真实位置履历，筛选和页码保留。用户设备范围沿既有 `ALL_TENANT`/`DEVICE_SET` 合同，用分页检索/位置筛选选择明确设备，固定集合不跟随树变化自动扩权。跨单位整棵位置树移交不是本次同单位移动接口的能力，不能以修改父ID替代。
 

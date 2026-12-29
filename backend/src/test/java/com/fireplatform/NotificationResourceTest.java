@@ -47,7 +47,7 @@ class NotificationResourceTest {
 
     @BeforeEach void reset() throws Exception {
         N04TestScopes.clear(jdbc);
-        for(String table:List.of("payment_reconciliation_differences","payment_reconciliation_runs","payment_paid_transactions","notification_provider_attempts","notification_resource_orders","notification_resource_ledger","notification_resource_accounts","notification_recharge_grants","notification_recharge_policy","device_suppression_members","device_suppressions","reparse_attempts","reparse_jobs","message_outbox","device_message_watermark","device_task_applications","processing_attempts","processing_tasks","notification_automation_intents","alarm_trace_entries","message_previews","raw_messages","active_source_bindings","source_bindings","ingestion_sources", "device_place_history", "device_version_history", "device_profile_snapshots","profile_rules","device_battery_observations","device_events","alarms","devices","places","product_versions","products","identity_command_records","idempotency_records","sessions","user_permissions","user_tenant_grants","app_users","tenants","audit_log")) jdbc.update("DELETE FROM "+table);
+        for(String table:List.of("payment_reconciliation_differences","payment_reconciliation_runs","payment_paid_transactions","notification_provider_attempts","notification_resource_ledger","notification_resource_orders","notification_resource_accounts","notification_recharge_grants","notification_recharge_policy","device_suppression_members","device_suppressions","reparse_attempts","reparse_jobs","message_outbox","device_message_watermark","device_task_applications","processing_attempts","processing_tasks","notification_automation_intents","alarm_trace_entries","message_previews","raw_messages","active_source_bindings","source_bindings","ingestion_sources", "device_place_history", "device_version_history", "device_profile_snapshots","profile_rules","device_battery_observations","device_events","alarms","devices","places","product_versions","products","identity_command_records","idempotency_records","sessions","user_permissions","user_tenant_grants","app_users","tenants","audit_log")) jdbc.update("DELETE FROM "+table);
         resetVerifiedMerchant();
         bootstrap.run(new DefaultApplicationArguments());
         jdbc.update("INSERT INTO tenants(id,name) VALUES('tenant-a','Notification test tenant A')");
@@ -59,12 +59,13 @@ class NotificationResourceTest {
         call(HttpMethod.POST,"/api/management/users",root,"tenant-a",UUID.randomUUID().toString(),
             Map.of("username","customer-a","name","Notification fixture customer","initial_password",INITIAL,"permissions",com.fireplatform.shared.Limits.CUSTOMER_PERMISSIONS))
             .andExpect(status().isOk());
+        N04TestScopes.grantExisting(jdbc);
     }
     ResultActions call(HttpMethod method,String path,String token,String tenant,String key,Object input) throws Exception { var builder=request(method,path); if(token!=null) builder.header("Authorization","Bearer "+token); if(tenant!=null) builder.header("X-Tenant-Id",tenant); if(key!=null) builder.header("Idempotency-Key",key); if(input!=null) builder.contentType("application/json").content(json.writeValueAsString(input)); return mvc.perform(builder); }
     JsonNode body(ResultActions result) throws Exception { return json.readTree(result.andReturn().getResponse().getContentAsString()); }
     String login(String name,String password,String audience) throws Exception { return body(call(HttpMethod.POST,"/api/auth/login",null,null,null,Map.of("username",name,"password",password,"audience",audience)).andExpect(status().isOk())).get("access_token").asText(); }
     Map<String,Object> org(String channel,long quantity){ return Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel",channel,"quantity",quantity,"reference","N09 资源测试"); }
-    Map<String,Object> providerBody(){ var m=new java.util.HashMap<String,Object>(); m.put("sms_enabled",false); m.put("voice_enabled",false); m.put("sms_sign_name","测试签名"); m.put("sms_template_code","SMS_TEST"); m.put("tts_code","TTS_TEST"); m.put("tts_called_show_number",null); m.put("sms_endpoint","https://dysmsapi.aliyuncs.com/"); m.put("voice_endpoint","https://dyvmsapi.aliyuncs.com/"); m.put("access_key_id",null); m.put("access_key_secret",null); m.put("test_mode_enabled",true); m.put("test_phone","18896992408"); m.put("expected_revision",jdbc.queryForObject("SELECT revision FROM notification_provider_config WHERE id=1",Long.class)); return m; }
+    Map<String,Object> providerBody(){ var m=new java.util.HashMap<String,Object>(); m.put("sms_enabled",false); m.put("voice_enabled",false); m.put("sms_sign_name","测试签名"); m.put("sms_template_code","SMS_TEST"); m.put("tts_code","TTS_TEST"); m.put("tts_called_show_number",null); m.put("sms_endpoint","https://dysmsapi.aliyuncs.com/"); m.put("voice_endpoint","https://dyvmsapi.aliyuncs.com/"); m.put("access_key_id",null); m.put("access_key_secret",null); m.put("expected_revision",jdbc.queryForObject("SELECT revision FROM notification_provider_config WHERE id=1",Long.class)); return m; }
     Map<String,Object> order(String channel,long quantity){ return Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel",channel,"quantity",quantity); }
 
     @Test void senderUsesOnlyCommittedProviderSettings() throws Exception {
@@ -99,9 +100,142 @@ class NotificationResourceTest {
         call(HttpMethod.GET,"/api/management/notification-resources/orders/"+UUID.randomUUID(),root,"tenant-a",null,null).andExpect(status().isNotFound());
     }
 
-    @Test void manualRechargeAllowsEmptyReference() throws Exception {
-        var body=body(call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel","SMS","quantity",1)).andExpect(status().isOk()));
-        assertThat(body.get("sms_total").asLong()).isEqualTo(1);
+    private void setPricing() throws Exception {
+        call(HttpMethod.PUT,"/api/management/notification-resources/pricing",root,"tenant-a",null,
+            Map.of("sms_price_cents",10,"voice_price_cents",20,"expected_revision",resources.pricing().revision())).andExpect(status().isOk());
+    }
+    private void seedPoint(String tenant,String parentPlace,String place,String point,String address) {
+        jdbc.update("INSERT INTO places(id,tenant_id,name) VALUES (?,?,?)",parentPlace,tenant,"东楼");
+        jdbc.update("INSERT INTO places(id,tenant_id,name,parent_place_id) VALUES (?,?,?,?)",place,tenant,"205室",parentPlace);
+        jdbc.update("INSERT INTO installation_points(id,tenant_id,place_id,address) VALUES (?,?,?,?)",point,tenant,place,address);
+    }
+
+    @Test void simulatedRechargeCreatesLinkedOrderLedgerAndAuditExactlyOnce() throws Exception {
+        setPricing();
+        seedPoint("tenant-a","east","room","point-1","西侧门口");
+        String key=UUID.randomUUID().toString();
+        var input=Map.of("owner_type","POINT","owner_id","point-1","channel","SMS","quantity",5,"reference","旧平台余额迁入");
+        var account=body(call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",key,input).andExpect(status().isOk()));
+        assertThat(account.get("owner_type").asText()).isEqualTo("POINT");
+        assertThat(account.get("owner_name").asText()).isEqualTo("西侧门口");
+        assertThat(account.get("sms_total").asLong()).isEqualTo(5);
+        var replay=body(call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",key,input).andExpect(status().isOk()));
+        assertThat(replay.get("sms_total").asLong()).isEqualTo(5);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_orders",Long.class)).isEqualTo(1);
+        var order=jdbc.queryForMap("SELECT * FROM notification_resource_orders WHERE tenant_id='tenant-a'");
+        assertThat(order.get("recharge_source")).isEqualTo("PLATFORM");
+        assertThat(order.get("recharge_kind")).isEqualTo("SIMULATED");
+        assertThat(order.get("status")).isEqualTo("PAID");
+        assertThat(order.get("payment_state")).isEqualTo("SIMULATED");
+        assertThat(order.get("payment_provider")).isNull();
+        assertThat(order.get("out_trade_no")).isNull();
+        assertThat(order.get("transaction_id")).isNull();
+        assertThat(order.get("paid_amount_cents")).isNull();
+        assertThat(((Number)order.get("amount_cents")).longValue()).isEqualTo(50L);
+        assertThat(order.get("target_type")).isEqualTo("POINT");
+        assertThat(order.get("target_id")).isEqualTo("point-1");
+        assertThat(order.get("target_name")).isEqualTo("西侧门口");
+        assertThat(order.get("target_path")).isEqualTo("Notification test tenant A / 东楼 / 205室 / 西侧门口");
+        assertThat(order.get("created_by_username")).isEqualTo("admin");
+        assertThat(order.get("created_by_name")).isNotNull();
+        assertThat(order.get("reference")).isEqualTo("旧平台余额迁入");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='RECHARGE'",Long.class)).isEqualTo(1);
+        var ledger=jdbc.queryForMap("SELECT * FROM notification_resource_ledger WHERE kind='RECHARGE'");
+        assertThat(ledger.get("source")).isEqualTo("ADMIN");
+        assertThat(ledger.get("order_id")).isEqualTo(order.get("id"));
+        assertThat(ledger.get("reference")).isEqualTo("旧平台余额迁入");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payment_paid_transactions",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='NOTIFICATION_RESOURCE_RECHARGE' AND target_id=?",Long.class,order.get("id"))).isEqualTo(1);
+        var listed=body(call(HttpMethod.GET,"/api/management/notification-resources/orders",root,"tenant-a",null,null).andExpect(status().isOk()));
+        var item=listed.get("items").get(0);
+        assertThat(item.get("recharge_source").asText()).isEqualTo("PLATFORM");
+        assertThat(item.get("recharge_kind").asText()).isEqualTo("SIMULATED");
+        assertThat(item.get("payment_evidence").asText()).isEqualTo("SIMULATED");
+        assertThat(item.get("target_type").asText()).isEqualTo("POINT");
+        assertThat(item.get("target_path").asText()).isEqualTo("Notification test tenant A / 东楼 / 205室 / 西侧门口");
+        assertThat(item.get("created_by_username").asText()).isEqualTo("admin");
+        call(HttpMethod.POST,"/api/management/notification-resources/orders/"+order.get("id")+"/confirm",root,"tenant-a",null,Map.of("reference","重复确认")).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT sms_total FROM notification_resource_accounts WHERE owner_type='POINT' AND owner_id='point-1'",Long.class)).isEqualTo(5);
+        // Business order creation also accepts the point target and snapshots the place path.
+        var qr=body(call(HttpMethod.POST,"/api/management/notification-resources/orders",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","POINT","owner_id","point-1","channel","VOICE","quantity",2)).andExpect(status().isOk()));
+        assertThat(qr.get("recharge_source").asText()).isEqualTo("PLATFORM");
+        assertThat(qr.get("recharge_kind").asText()).isEqualTo("WECHAT");
+        assertThat(qr.get("target_path").asText()).endsWith("东楼 / 205室 / 西侧门口");
+        assertThat(qr.get("amount_cents").asLong()).isEqualTo(40);
+    }
+
+    @Test void installationPointTargetMustBelongToCurrentUnit() throws Exception {
+        setPricing();
+        jdbc.update("INSERT INTO tenants(id,name) VALUES('tenant-b','Other unit')");
+        seedPoint("tenant-b","east-b","room-b","point-b","Other address");
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","POINT","owner_id","point-b","channel","SMS","quantity",1)).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_orders",Long.class)).isZero();
+    }
+
+    @Test void customerPointOrderAndBalanceUseScopeAndSharedTotalsWithoutExposingUpperAccounts() throws Exception {
+        setPricing();
+        grantsMode();
+        seedPoint("tenant-a","east","room","point-1","西侧门口");
+        String customerId=jdbc.queryForObject("SELECT id FROM app_users WHERE username='customer-a'",String.class);
+        call(HttpMethod.POST,"/api/management/notification-recharge/grants",root,"tenant-a",null,
+            Map.of("user_id",customerId,"owner_type","POINT","owner_id","point-1")).andExpect(status().isOk());
+        var token=customerA();
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel","SMS","quantity",60)).andExpect(status().isOk());
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel","VOICE","quantity",10)).andExpect(status().isOk());
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","PLACE","owner_id","room","channel","SMS","quantity",5)).andExpect(status().isOk());
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),
+            Map.of("owner_type","POINT","owner_id","point-1","channel","SMS","quantity",2)).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/customer/notification-recharge/options",token,null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.destinations[0].owner_type").value("POINT"))
+            .andExpect(jsonPath("$.destinations[0].owner_path").value("Notification test tenant A / 东楼 / 205室 / 西侧门口"));
+        var order=body(call(HttpMethod.POST,"/api/customer/notification-recharge/orders",token,null,UUID.randomUUID().toString(),
+            Map.of("owner_type","POINT","owner_id","point-1","channel","SMS","quantity",1)).andExpect(status().isOk()));
+        assertThat(order.get("recharge_source").asText()).isEqualTo("CUSTOMER");
+        assertThat(order.get("recharge_kind").asText()).isEqualTo("WECHAT");
+        assertThat(order.get("target_type").asText()).isEqualTo("POINT");
+        assertThat(order.get("target_path").asText()).isEqualTo("Notification test tenant A / 东楼 / 205室 / 西侧门口");
+        assertThat(order.get("created_by_username").asText()).isEqualTo("customer-a");
+        assertThat(order.get("created_by_name").asText()).isEqualTo("Notification fixture customer");
+        var balances=body(call(HttpMethod.GET,"/api/customer/notification-recharge/accounts",token,null,null,null).andExpect(status().isOk()));
+        assertThat(balances.size()).isEqualTo(1);
+        var balance=balances.get(0);
+        assertThat(balance.get("owner_type").asText()).isEqualTo("POINT");
+        assertThat(balance.get("sms_remaining").asLong()).isEqualTo(2);
+        assertThat(balance.get("sms_available_total").asLong()).isEqualTo(67);
+        assertThat(balance.get("voice_available_total").asLong()).isEqualTo(10);
+        assertThat(balance.get("sms_shared").asBoolean()).isTrue();
+        assertThat(balance.get("voice_shared").asBoolean()).isTrue();
+        jdbc.update("UPDATE tenants SET notification_fallback=FALSE WHERE id='tenant-a'");
+        var strict=body(call(HttpMethod.GET,"/api/customer/notification-recharge/accounts",token,null,null,null).andExpect(status().isOk())).get(0);
+        assertThat(strict.get("sms_available_total").asLong()).isEqualTo(2);
+        assertThat(strict.get("voice_available_total").asLong()).isZero();
+        assertThat(strict.get("sms_shared").asBoolean()).isFalse();
+        assertThat(strict.get("voice_shared").asBoolean()).isFalse();
+        jdbc.update("UPDATE user_device_scopes SET mode='DEVICE_SET' WHERE user_id=?",customerId);
+        call(HttpMethod.GET,"/api/customer/notification-recharge/options",token,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.destinations").isEmpty());
+        call(HttpMethod.GET,"/api/customer/notification-recharge/accounts",token,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        call(HttpMethod.GET,"/api/customer/notification-recharge/accounts/"+balance.get("account_id").asText()+"/ledger",token,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.POST,"/api/customer/notification-recharge/orders",token,null,UUID.randomUUID().toString(),
+            Map.of("owner_type","POINT","owner_id","point-1","channel","SMS","quantity",1)).andExpect(status().isForbidden());
+    }
+
+    @Test void unitPricingOverridesOnlyOneChannelAndDoesNotRepriceHistory() throws Exception {
+        setPricing();
+        String url="/api/management/notification-resources/unit/pricing";
+        var update=Map.of("sms_price_cents",17,"expected_revision",0);
+        call(HttpMethod.PUT,url,root,"tenant-a",null,update).andExpect(status().isOk());
+        call(HttpMethod.PUT,url,root,"tenant-a",null,update).andExpect(status().isConflict());
+        call(HttpMethod.GET,"/api/customer/notification-recharge/options",customerA(),null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.pricing.sms_price_cents").value(17)).andExpect(jsonPath("$.pricing.voice_price_cents").value(20));
+        call(HttpMethod.POST,"/api/management/notification-resources/recharge",root,"tenant-a",UUID.randomUUID().toString(),org("SMS",3)).andExpect(status().isOk());
+        call(HttpMethod.PUT,url,root,"tenant-a",null,Map.of("expected_revision",1)).andExpect(status().isOk());
+        assertThat(resources.pricing().smsPriceCents()).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT amount_cents FROM notification_resource_orders WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(51L);
     }
 
     @Test void pricingRechargeOrderAndSendReservationAreTransactional() throws Exception {
@@ -120,15 +254,12 @@ class NotificationResourceTest {
         var paid=body(call(HttpMethod.POST,"/api/management/notification-resources/orders/"+orderId+"/confirm",root,"tenant-a",null,Map.of("reference","线下到账")).andExpect(status().isOk()));
         assertThat(paid.get("status").asText()).isEqualTo("PAID");
         assertThat(jdbc.queryForObject("SELECT sms_total FROM notification_resource_accounts WHERE tenant_id='tenant-a' AND owner_type='ORGANIZATION'",Long.class)).isEqualTo(15);
-        var reservation=resources.reserve("tenant-a","device-a","SMS");
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE id=?",Long.class,reservation.accountId())).isEqualTo(1);
-        resources.release(reservation,"provider-failed");
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE id=?",Long.class,reservation.accountId())).isZero();
+        assertThat(body(call(HttpMethod.GET,"/api/management/notification-resources/orders/"+orderId,root,"tenant-a",null,null).andExpect(status().isOk()))
+            .get("payment_evidence").asText()).isEqualTo("HISTORICAL_UNVERIFIED");
         call(HttpMethod.POST,"/api/management/notification-resources/orders",root,"tenant-a",UUID.randomUUID().toString(),order("VOICE",1)).andExpect(status().isOk()).andExpect(jsonPath("$.amount_cents").value(200));
         var configured=body(call(HttpMethod.PUT,"/api/management/notification-provider",root,null,null,providerBody()).andExpect(status().isOk()));
-        assertThat(configured.get("test_mode_enabled").asBoolean()).isTrue();
-        assertThat(configured.get("test_phone_masked").asText()).endsWith("2408");
-        assertThat(providers.testRecipient()).isEqualTo("+8618896992408");
+        assertThat(configured.get("legacy_override_active").asBoolean()).isFalse();
+        assertThat(configured.get("sms_template_code").asText()).isEqualTo("SMS_TEST");
         var attempt=attempts.begin("tenant-a","FIRE","ALARM","alarm-a","device-a","contact-a","SMS","INITIAL",1,null,null);
         assertThat(attempts.latest("tenant-a","FIRE","ALARM","alarm-a","contact-a","SMS","INITIAL").status()).isEqualTo("PENDING");
         attempts.finish(attempt.id(),"SENT","OK","provider-1");

@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import App from '@/App'
 import { UsersPage } from '@/pages/users'
-import { AuthScreen } from '@/components/auth'
+import { PermissionGuidePage } from '@/components/permission-guide'
+import { CustomerLoginScreen } from '@/components/auth'
 import { UnitsPage } from '@/pages/units'
 import { api } from '@/lib/api'
 import { useSession } from '@/lib/store'
@@ -38,9 +39,10 @@ beforeEach(() => { useSession.getState().clear(); localStorage.clear(); sessionS
 
 describe('P2真实API合同', () => {
   it('普通客户开户不接受伪造的跨单位字段', async () => {
-    useSession.getState().login({ ...customer, permissions: [...customer.permissions, 'users:read', 'users:write'] }, 'customer')
+    loginAdmin()
     const fetcher = vi.fn().mockImplementation(async (_url: string, _init: RequestInit) => response(target)); vi.stubGlobal('fetch', fetcher)
-    await api.createUser(false, { username: 'new-person', name: '新人', initial_password: targetSecret, permissions: ['device:read'], tenant_ids: ['forged-grant'] }, 'create-customer')
+    await api.createUser(false, { username: 'new-person', name: '新人', initial_password: targetSecret, permissions: ['device:read'], tenant_ids: ['forged-grant'] }, 'create-customer', undefined, 'tenant-a')
+    expect(new Headers(fetcher.mock.calls[0][1].headers).get('X-Tenant-Id')).toBe('tenant-a')
     const ordinary = JSON.parse(String(fetcher.mock.calls[0][1].body))
     expect(ordinary).not.toHaveProperty('tenant_ids'); expect(ordinary).not.toHaveProperty('tenant_id'); expect(ordinary).not.toHaveProperty('user_type')
   })
@@ -65,10 +67,19 @@ describe('P2自助改密入口', () => {
     loginAdmin(); const fetcher = vi.fn().mockImplementation((url: string, init?: RequestInit) => url === '/api/auth/change-password' ? new Response(null, { status: 204 }) : defaultFetch(url, init)); vi.stubGlobal('fetch', fetcher)
     render(<App/>); const user = userEvent.setup(); await user.click(screen.getByRole('button', { name: '修改自己的密码' }))
     fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: actorSecret } }); fireEvent.change(screen.getByLabelText('新密码'), { target: { value: targetSecret } }); fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'different-test-only' } }); await user.click(screen.getByRole('button', { name: '更新密码并重新登录' })); expect(screen.getByRole('alert')).toHaveTextContent('两次新密码不一致')
-    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: targetSecret } }); await user.click(screen.getByRole('button', { name: '更新密码并重新登录' })); await screen.findByText('密码已更新，旧会话已撤销。请使用新密码重新登录。')
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: '123456789012' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: '123456789012' } })
+    await user.click(screen.getByRole('button', { name: '更新密码并重新登录' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('数字、字母、符号至少使用两类')
+    expect(fetcher.mock.calls.some(call => call[0] === '/api/auth/change-password')).toBe(false)
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'Ab1234' } })
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'Ab1234' } })
+    await user.click(screen.getByRole('button', { name: '更新密码并重新登录' }))
+    await screen.findByText('密码已更新，旧会话已撤销。请使用新密码重新登录。')
     expect(useSession.getState().token).toBeNull(); expect(screen.getByLabelText('密码')).toHaveValue(''); expect(JSON.stringify(useSession.getState())).not.toContain(actorSecret)
   })
   it('客户完成初始改密后仍从客户入口重新登录', async () => {
+    history.replaceState(null, '', '/customer/login')
     useSession.getState().login({ ...customer, user: { ...customer.user, must_change_password: true } }, 'customer')
     vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       if (url === '/api/auth/change-password') return Promise.resolve(new Response(null, { status: 204 }))
@@ -80,7 +91,7 @@ describe('P2自助改密入口', () => {
       }
       throw new Error(`Unexpected account lifecycle endpoint: ${url}`)
     }))
-    render(<AuthScreen/>)
+    render(<CustomerLoginScreen/>)
     const user = userEvent.setup()
     fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: actorSecret } })
     fireEvent.change(screen.getByLabelText('新密码'), { target: { value: targetSecret } })
@@ -89,7 +100,7 @@ describe('P2自助改密入口', () => {
     await waitFor(() => expect(useSession.getState().token).toBeNull())
     fireEvent.change(screen.getByLabelText('账户'), { target: { value: customer.user.username } })
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: targetSecret } })
-    await user.click(screen.getByRole('button', { name: '登录客户端' }))
+    await user.click(screen.getByRole('button', { name: '登录用户端' }))
     await waitFor(() => expect(useSession.getState().token).toBe(customer.access_token))
     expect(useSession.getState().audience).toBe('customer')
     expect(useSession.getState().user?.tenant_id).toBe(customer.user.tenant_id)
@@ -102,20 +113,22 @@ describe('P2页面边界与敏感表单', () => {
     render(<><UnitsPage/><UsersPage platform/></>)
     expect(fetcher).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: '创建单位' })).not.toBeInTheDocument()
   })
-  it('管理端单位用户未选tenant也读取授权目录；客户仍用会话并仅显示适用目录', async () => {
+  it('管理端按授权目录开户；客户即使持有旧权限也不能读取他人账号', async () => {
     useSession.getState().login(admin, 'management'); const fetcher = vi.fn().mockImplementation(defaultFetch); vi.stubGlobal('fetch', fetcher)
     const managementView = render(<UsersPage platform={false}/>); await listedUser('单位读者')
     const userRead = fetcher.mock.calls.find(call => call[0].includes('/management/users?'))!
     expect((userRead[1].headers as Headers).has('X-Tenant-Id')).toBe(false)
     expect(new URL(userRead[0], 'http://local').searchParams.get('scope_selected')).toBe('true')
-    managementView.unmount()
-    useSession.getState().login({ ...customer, permissions: [...customer.permissions, 'users:read', 'users:write'] }, 'customer')
-    render(<UsersPage platform={false}/>); await listedUser('单位读者')
     await userEvent.click(screen.getByRole('button', { name: '创建单位用户' }))
     expect(screen.getByLabelText('初始密码')).toHaveValue(''); expect(screen.getByLabelText('确认初始密码')).toHaveValue('')
     expect(screen.queryByText('平台单位创建权限')).not.toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: /报警复核（不可委派）/ })).toBeDisabled()
-    expect(fetcher.mock.calls.every(call => !(call[1].headers as Headers).has('X-Tenant-Id'))).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: /报警复核/ })).not.toBeInTheDocument()
+    managementView.unmount()
+    fetcher.mockClear()
+    useSession.getState().login({ ...customer, permissions: [...customer.permissions, 'users:read', 'users:write'] }, 'customer')
+    render(<UsersPage platform={false}/>)
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '创建单位用户' })).not.toBeInTheDocument()
   })
   it('自我与保护账号只读，其他账号才有编辑/重置动作', async () => {
     loginAdmin(); const records = [target, { ...target, id: admin.user.id, username: 'myself', name: '当前本人' }, { ...target, id: 'root', username: 'protected-root', name: '受保护根', is_protected: true }]
@@ -131,7 +144,7 @@ describe('P2页面边界与敏感表单', () => {
       return defaultFetch(url, init)
     }); vi.stubGlobal('fetch', fetcher)
     render(<UsersPage platform={false}/>); await listedUser('单位读者'); const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '创建单位用户' })); await chooseCreateUnit(user); await user.type(screen.getByLabelText('用户名'), 'new-customer'); await user.type(screen.getByLabelText('姓名'), '真实新客户'); await user.type(screen.getByLabelText('初始密码'), targetSecret); await user.type(screen.getByLabelText('确认初始密码'), targetSecret); await user.click(screen.getByRole('checkbox', { name: /设备查看/ })); await user.click(screen.getByRole('button', { name: '核对并继续' }))
+    await user.click(screen.getByRole('button', { name: '创建单位用户' })); await chooseCreateUnit(user); await user.type(screen.getByLabelText('用户名'), 'new-customer'); await user.type(screen.getByLabelText('姓名'), '真实新客户'); await user.type(screen.getByLabelText('初始密码'), targetSecret); await user.type(screen.getByLabelText('确认初始密码'), targetSecret); await user.click(screen.getByRole('button', { name: '核对并继续' }))
     expect(screen.queryByDisplayValue(targetSecret)).not.toBeInTheDocument(); expect(writes).toBe(0)
     await user.click(screen.getByRole('button', { name: '确认创建账号' })); await waitFor(() => expect(writes).toBe(1)); await screen.findByText(/create-503/)
     expect(screen.queryByText(/账号已创建。初始密码不在响应中返回/)).not.toBeInTheDocument()
@@ -156,9 +169,29 @@ describe('P2页面边界与敏感表单', () => {
     await user.click(screen.getByRole('button', { name: '重置密码' })); expect(screen.getByLabelText('新密码')).toHaveValue(''); await user.type(screen.getByLabelText('新密码'), targetSecret); await user.type(screen.getByLabelText('确认新密码'), targetSecret); await user.keyboard('{Escape}'); await waitFor(() => expect(screen.queryByLabelText('新密码')).not.toBeInTheDocument()); await user.click(screen.getByRole('button', { name: '重置密码' })); expect(screen.getByLabelText('新密码')).toHaveValue(''); expect(screen.getByLabelText('确认新密码')).toHaveValue('')
     await user.type(screen.getByLabelText('新密码'), targetSecret); await user.type(screen.getByLabelText('确认新密码'), targetSecret); await user.click(screen.getByRole('button', { name: '核对并继续' })); await user.click(screen.getByRole('button', { name: '确认重置并撤销会话' })); await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument()); expect(screen.queryByDisplayValue(targetSecret)).not.toBeInTheDocument()
   }, 20_000)
+  it('权限说明按适用账号筛选而非按能否委派过滤，并支持按用途搜索', async () => {
+    loginAdmin(); vi.stubGlobal('fetch', vi.fn().mockImplementation(defaultFetch))
+    render(<PermissionGuidePage/>)
+    await userEvent.selectOptions(await screen.findByLabelText('适用账号'), 'customer')
+    expect(screen.getByText('报警复核（不可委派）')).toBeVisible()
+    expect(screen.queryByText('平台单位创建权限')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('搜索权限'), { target: { value: '人工研判' } })
+    expect(screen.getByText('alarm:review')).toBeVisible()
+    expect(screen.queryByText('device:read')).not.toBeInTheDocument()
+  })
+  it('平台账号行仅显示直接权限数量，详情只列出该账号的权限', async () => {
+    loginAdmin(); vi.stubGlobal('fetch', vi.fn().mockImplementation(defaultFetch))
+    render(<UsersPage platform/>)
+    const row = within(await listedUser(target.name))
+    expect(row.queryByText('设备查看')).not.toBeInTheDocument()
+    await userEvent.click(row.getByRole('button', { name: /1 项直接权限/ }))
+    const detail = within(await screen.findByRole('dialog'))
+    expect(await detail.findByText('设备查看')).toBeVisible()
+    expect(detail.queryByText('报警复核（不可委派）')).not.toBeInTheDocument()
+  })
   it('平台授权候选只来自已授权units目录，普通单位用户表单没有grant选项', async () => {
     loginAdmin(); vi.stubGlobal('fetch', vi.fn().mockImplementation(defaultFetch))
-    const view = render(<UsersPage platform/>); await listedUser('单位读者'); await userEvent.click(screen.getByRole('button', { name: '创建平台用户' })); expect(await screen.findByRole('checkbox', { name: new RegExp(unit.name) })).toBeInTheDocument(); expect(screen.getByText('平台单位创建权限')).toBeInTheDocument(); expect(screen.queryByRole('checkbox', { name: /未授权单位/ })).not.toBeInTheDocument(); view.unmount()
+    const view = render(<UsersPage platform/>); await listedUser('单位读者'); await userEvent.click(screen.getByRole('button', { name: '创建内部账号' })); expect(await screen.findByRole('checkbox', { name: new RegExp(unit.name) })).toBeInTheDocument(); expect(screen.getByText('平台单位创建权限')).toBeInTheDocument(); expect(screen.queryByRole('checkbox', { name: /未授权单位/ })).not.toBeInTheDocument(); view.unmount()
     render(<UsersPage platform={false}/>); await listedUser('单位读者'); await userEvent.click(screen.getByRole('button', { name: '创建单位用户' })); expect(screen.queryByText('平台单位访问授权')).not.toBeInTheDocument()
   })
   it('范围筛选变化不改变已打开操作的明确目标，迟到写响应仍只作用于目标账号', async () => {

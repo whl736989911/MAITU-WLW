@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { api } from '@/lib/api'
 import { DataTransferDownload } from '@/components/data-transfer-download'
 import { DevicesPage } from '@/pages/devices'
-import { DistributionPage } from '@/pages/distribution'
+import { DeviceCoordinates } from '@/components/device-coordinates'
 import { PlacesPage } from '@/pages/places'
 import type { Device } from '@/lib/types'
 import { management } from './fixtures'
@@ -47,13 +47,12 @@ describe('frontend core regression behavior', () => {
   it('rejects blank and out-of-range distribution coordinates before writing', async () => {
     const selectedDevice = device('d1')
     const setLocation = vi.spyOn(api, 'setDeviceLocation').mockResolvedValue(selectedDevice as never)
-    vi.spyOn(api, 'deviceDistribution').mockResolvedValue({ points: [], with_coordinates: 0, without_coordinates: 1, semantics: 'test' } as never)
-    vi.spyOn(api, 'devices').mockResolvedValue(paged([selectedDevice], 1, 100, 1) as never)
     enterWorkspace([...basePermissions, 'device:write'])
-    render(<DistributionPage/>)
-    fireEvent.click(screen.getByRole('button', { name: '维护坐标' }))
-    await screen.findByRole('option', { name: /设备-d1/ })
-    fireEvent.change(screen.getByLabelText('设备'), { target: { value: 'd1' } })
+    vi.spyOn(api, 'deviceLocation').mockResolvedValue({ latitude: null, longitude: null, revision: 3 })
+    render(<DeviceCoordinates deviceId={selectedDevice.id} tenantId="tenant-a" refresh={vi.fn()}/>)
+    fireEvent.click(screen.getByText('维护坐标'))
+    await screen.findByLabelText('纬度（-90..90）')
+    useSession.getState().setScope(['tenant-b'], [], true)
 
     fireEvent.click(screen.getByRole('button', { name: '保存坐标' }))
     expect(await screen.findByRole('alert')).toBeInTheDocument()
@@ -66,7 +65,7 @@ describe('frontend core regression behavior', () => {
     fireEvent.change(screen.getByLabelText('经度（-180..180）'), { target: { value: '180' } })
     fireEvent.click(screen.getByRole('button', { name: '保存坐标' }))
     await waitFor(() => expect(setLocation).toHaveBeenCalledTimes(1))
-    expect(setLocation.mock.calls[0][1]).toMatchObject({ latitude: 90, longitude: 180 })
+    expect(setLocation).toHaveBeenCalledWith('d1', { latitude: 90, longitude: 180, expected_revision: 3 }, undefined, 'tenant-a')
 
   })
   it('allows navigating beyond the first hundred devices at a place', async () => {

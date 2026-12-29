@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DutyOverviewPage } from '@/pages/duty-overview'
+import { Dashboard } from '@/pages/dashboard'
 import { OperationsOverviewPage } from '@/pages/operations-overview'
 import { useSession } from '@/lib/store'
 import type { DutyAnalytics } from '@/lib/duty-api'
@@ -63,11 +64,26 @@ describe.each(pages)('$name 独立加载', page => {
   })
 })
 
+it.each([Dashboard, DutyOverviewPage])('切换位置后不以全授权报警数替代筛选结果：%s', async Component => {
+  mountPage(Component, { ops: () => response({ ...ops, alarms: { ...ops.alarms, unhandled: 99 } }) })
+  act(() => useSession.getState().setScope([], ['floor-a'], true))
+  const dashboard = Component === Dashboard
+  const region = dashboard ? '当前风险摘要' : '值守状态'
+  const label = dashboard ? '未处理报警' : '报警未处理'
+  expect(await screen.findByText('99')).toBeInTheDocument()
+  await waitFor(() => expect(metric(region, label)).toHaveTextContent(/^6$/))
+  act(() => useSession.getState().setScope([], [], true))
+  expect(screen.queryByRole('region', { name: region })).not.toBeInTheDocument()
+  expect(screen.queryByText('99')).not.toBeInTheDocument()
+})
+
 it('管理端接入摘要失败不遮挡值守状态，并沿用独立确认的未处理报警数', async () => {
   mountPage(DutyOverviewPage, { ops: () => response({ code: 'QA_OPS_UNAVAILABLE' }, 503) })
   await waitFor(() => expect(metric('值守状态', '设备总数')).toHaveTextContent(/^17$/))
   expect(metric('值守状态', '报警未处理')).toHaveTextContent(/^6$/)
-  expect(metric('值守状态', '待发布变更')).toHaveTextContent('未知')
+  expect(screen.queryByText('待发布变更')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByText(/全部授权范围/))
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
   expect(await screen.findByRole('img', { name: pages[0].chart })).toBeInTheDocument()
 })
 

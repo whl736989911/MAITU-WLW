@@ -16,13 +16,13 @@ public class NotificationDeliveryReceiptQueries {
     public record Eligibility(boolean queryable,String reason) { }
     public record Delivery(String id,String tenantId,String eventKind,String sourceKind,String sourceId,String alarmId,String deviceId,String contactId,
                            String channel,int attemptNo,String status,String providerCode,String providerId,OffsetDateTime createdAt,OffsetDateTime finishedAt,
-                           Snapshot snapshot,Receipt receipt,Eligibility eligibility,String bindingId,Long configRevision,String templateId,String payloadDigest) { }
+                           Snapshot snapshot,Receipt receipt,Eligibility eligibility,String bindingId,Long configRevision,String templateId,String payloadDigest,String settlementState,String occurrenceKey,String installationAddress) { }
     public record Observation(String id,String source,String state,String reason,String providerStatus,String providerCode,String providerBizId,
                               String providerPhoneMasked,String providerSendAt,String providerReceiveAt,String providerCreatedAt,Integer durationSeconds,
                               String queryRequestId,boolean networkQueried,String evidenceDigest,OffsetDateTime observedAt) { }
     public record Detail(Delivery delivery,List<Observation> observations,NotificationDeliveryReceiptPolicy.View config) { }
 
-    private static final String BASE = " FROM notification_provider_attempts a JOIN devices d ON d.id=a.device_id AND d.tenant_id=a.tenant_id"
+    private static final String BASE = " FROM notification_provider_attempts a"
             + " LEFT JOIN notification_delivery_receipts r ON r.attempt_id=a.id AND r.tenant_id=a.tenant_id WHERE 1=1";
 
     private final JdbcTemplate jdbc;
@@ -41,8 +41,8 @@ public class NotificationDeliveryReceiptQueries {
     public Page<Delivery> list(String actor,String tenant,ScopeFilter.Selection selection,int page,Integer size) {
         var p=Pagination.of(page,size,20);
         var units=tree.units(actor,"a","tenant_id",tenant,selection);
-        var access=deviceScope.predicate(actor,"d.tenant_id","d.id");
-        var selected=tree.devices(actor,"d",tenant,selection);
+        var access=EventHistorySql.access(deviceScope,actor,"a.tenant_id","a.device_id","a.place_id","a.location_kind",false);
+        var selected=tree.resolve(selection).historyEvents("a");
         String from=BASE+units.and()+access.and()+selected.and();
         var args=new ArrayList<Object>();args.addAll(units.bindings());args.addAll(access.bindings());args.addAll(selected.bindings());
         long total=jdbc.queryForObject("SELECT COUNT(*)"+from,Long.class,args.toArray());
@@ -57,8 +57,8 @@ public class NotificationDeliveryReceiptQueries {
     @Transactional(readOnly=true)
     public Detail detail(String actor,String tenant,ScopeFilter.Selection selection,String id) {
         var units=tree.units(actor,"a","tenant_id",tenant,selection);
-        var access=deviceScope.predicate(actor,"d.tenant_id","d.id");
-        var selected=tree.devices(actor,"d",tenant,selection);
+        var access=EventHistorySql.access(deviceScope,actor,"a.tenant_id","a.device_id","a.place_id","a.location_kind",false);
+        var selected=tree.resolve(selection).historyEvents("a");
         String from=BASE+units.and()+access.and()+selected.and()+" AND a.id=?";
         var args=new ArrayList<Object>();args.addAll(units.bindings());args.addAll(access.bindings());args.addAll(selected.bindings());args.add(id);
         var rows=jdbc.query("SELECT a.*,r.state AS receipt_state,r.reason AS receipt_reason,r.provider_status AS receipt_status,"
@@ -121,7 +121,7 @@ public class NotificationDeliveryReceiptQueries {
                 rs.getString("status"),rs.getString("provider_code"),rs.getString("provider_id"),
                 rs.getObject("created_at",OffsetDateTime.class),rs.getObject("finished_at",OffsetDateTime.class),
                 snapshot,receipt,eligibility(channel,rs.getString("status"),rs.getString("provider_id"),cipher,nonce,mac,sendDate,fingerprint),
-                rs.getString("binding_id"),rs.getObject("provider_config_revision",Long.class),rs.getString("template_id"),rs.getString("payload_digest"));
+                rs.getString("binding_id"),rs.getObject("provider_config_revision",Long.class),rs.getString("template_id"),rs.getString("payload_digest"),rs.getString("settlement_state"),rs.getString("occurrence_key"),rs.getString("installation_address"));
         return delivery;
     }
 

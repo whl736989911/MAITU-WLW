@@ -15,6 +15,38 @@ public class ProcessingQueries {
     ProcessingModels.Task row(ResultSet rs) throws SQLException {
         String result=rs.getString("result_json"); return new ProcessingModels.Task(rs.getString("id"),rs.getString("kind"),rs.getString("tenant_id"),rs.getString("raw_message_id"),rs.getString("source_id"),rs.getString("source_message_id"),rs.getString("device_id"),rs.getString("device_name"),rs.getString("product_version_id"),rs.getString("actor_id"),rs.getLong("expected_device_revision"),rs.getString("recovery_alarm_id"),rs.getString("reason"),rs.getString("status"),rs.getLong("revision"),rs.getInt("attempt_count"),rs.getInt("max_attempts"),rs.getObject("available_at",OffsetDateTime.class),rs.getString("lease_owner"),rs.getObject("lease_until",OffsetDateTime.class),rs.getLong("lease_token"),rs.getObject("created_at",OffsetDateTime.class),rs.getObject("finished_at",OffsetDateTime.class),rs.getString("last_error_code"),result);
     }
+    public record AttemptHistory(int attemptNo,OffsetDateTime startedAt,OffsetDateTime finishedAt,String outcome,String errorCode) {}
+    public record TaskHistory(String id,String kind,String status,OffsetDateTime createdAt,OffsetDateTime finishedAt,
+                              String lastErrorCode,List<AttemptHistory> attempts) {}
+
+    @Transactional(readOnly=true)
+    public List<TaskHistory> forMessage(String actor,String tenant,String message) {
+        var access=scope.predicate(actor,"t.tenant_id","t.device_id");
+        var args=new ArrayList<Object>(List.of(tenant,message));
+        args.addAll(access.bindings());
+        // Never match a vendor's reusable message number or expose result bodies, workers or leases.
+        String sql="""
+            SELECT t.id,t.kind,t.status,t.created_at,t.finished_at,t.last_error_code,
+                   a.attempt_no,a.started_at,a.finished_at,a.outcome,a.error_code
+            FROM processing_tasks t JOIN raw_messages m ON m.id=t.raw_message_id
+              AND m.tenant_id=t.tenant_id AND m.device_id=t.device_id
+            LEFT JOIN processing_attempts a ON a.task_id=t.id
+            WHERE t.tenant_id=? AND t.raw_message_id=?
+            """+access.and()+" ORDER BY t.created_at,t.id,a.attempt_no";
+        return jdbc.query(sql,rs->{
+            var history=new ArrayList<TaskHistory>();
+            while(rs.next()) {
+                String id=rs.getString(1);
+                if(history.isEmpty() || !id.equals(history.getLast().id()))
+                    history.add(new TaskHistory(id,rs.getString(2),rs.getString(3),rs.getObject(4,OffsetDateTime.class),
+                        rs.getObject(5,OffsetDateTime.class),rs.getString(6),new ArrayList<>()));
+                if(rs.getObject(7)!=null)
+                    history.getLast().attempts().add(new AttemptHistory(rs.getInt(7),rs.getObject(8,OffsetDateTime.class),
+                        rs.getObject(9,OffsetDateTime.class),rs.getString(10),rs.getString(11)));
+            }
+            return history;
+        },args.toArray());
+    }
     ProcessingModels.Task stored(String actor,String tenant,String id) {
         var f=scope.predicate(actor,"processing_tasks.tenant_id","processing_tasks.device_id");
         var args=new ArrayList<Object>(List.of(tenant,id));args.addAll(f.bindings());

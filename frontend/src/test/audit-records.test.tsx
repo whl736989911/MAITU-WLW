@@ -82,20 +82,44 @@ describe('P8d1 real page/navigation, draft and bounded scope', () => {
   })
 })
 
-async function shell(client = false) { const p = client ? { ...profile, user: { ...profile.user, id: 'customer-opaque', user_type: 'CUSTOMER' as const, tenant_id: 'tenant-a' } } : profile; const f = vi.fn().mockImplementation((url: string, init?: RequestInit) => { if (url === '/api/health') return response({ status: 'ok', storage_mode: 'h2-dev', roles: ['api'] }); if (url === '/api/auth/login') return response(p); if (url === '/api/auth/logout') return response(undefined, 204); if (url === '/api/management/scope-tree') return response([{ id: 'tenant-a', name: '单位A', enabled: true, revision: 1, places: [] }]); if (url.startsWith('/api/management/audit-records?')) return server(url, init); throw new Error('Unexpected audit-only shell endpoint') }); vi.stubGlobal('fetch', f); render(<App/>); const user = userEvent.setup(); if (client) await user.click(screen.getByRole('button', { name: '客户端' })); change('账户', 'audit-only'); change('密码', 'Synthetic!Audit123'); await user.click(screen.getByRole('button', { name: client ? '登录客户端' : '登录管理端' })); await screen.findByRole('button', { name: '退出登录' }); return { f, user } }
+async function shell(client = false) {
+  const p = client ? { ...profile, user: { ...profile.user, id: 'customer-opaque', user_type: 'CUSTOMER' as const, tenant_id: 'tenant-a' } } : profile
+  const f = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+    if (url === '/api/health') return response({ status: 'ok', storage_mode: 'h2-dev', roles: ['api'] })
+    if (url === '/api/auth/login') return response(p)
+    if (url === '/api/auth/logout') return response(undefined, 204)
+    if (url === '/api/me') return response({ ...p.user, roles: [], scopes: [] })
+    if (url === '/api/me/sessions') return response([])
+    if (url === '/api/management/scope-tree') return response([{ id: 'tenant-a', name: '单位A', enabled: true, revision: 1, places: [] }])
+    if (url.startsWith('/api/management/audit-records?')) return server(url, init)
+    throw new Error('Unexpected audit-only shell endpoint')
+  })
+  vi.stubGlobal('fetch', f)
+  history.replaceState(null, '', client ? '/customer/login' : '/management/login')
+  render(<App/>)
+  const user = userEvent.setup()
+  change('账户', 'audit-only')
+  change('密码', 'Synthetic!Audit123')
+  await user.click(screen.getByRole('button', { name: client ? '登录用户端' : '登录管理端' }))
+  await screen.findByRole('button', { name: '退出登录' })
+  return { f, user }
+}
 describe('P8d1 real App lazy navigation without private scope injection', () => {
   it('导航进入授权单位审计范围，且默认不注入私有范围', async () => {
-    const { f, user } = await shell()
-    expect(calls(f)).toHaveLength(0)
+    const { f } = await shell()
     expect(screen.queryByLabelText('选择租户')).not.toBeInTheDocument()
-    const settings = screen.getByRole('button', { name: '系统设置' })
-    if (settings.getAttribute('aria-expanded') === 'false') await user.click(settings)
-    await user.click(screen.getByRole('button', { name: '日志管理' }))
+    expect(screen.queryByRole('button', { name: '设备管理' })).not.toBeInTheDocument()
     await screen.findByText(uid(1))
     expect(calls(f)).toHaveLength(1)
     const [, init] = calls(f)[0]
     expect((init.headers as Headers).has('X-Tenant-Id')).toBe(false)
     expect(f.mock.calls.some(c => c[0] === '/api/management/scope-tree')).toBe(true)
   })
-  it('真实客户登录即使伪audit grant无导航或新API', async () => { const { f } = await shell(true); expect(screen.queryByRole('button', { name: '单位操作审计' })).not.toBeInTheDocument(); expect(calls(f)).toHaveLength(0); expect(f.mock.calls.every(c => ['/api/health', '/api/auth/login'].includes(c[0]))).toBe(true) })
+  it('客户登录即使伪造审计授权也只进入个人中心，不读取管理数据', async () => {
+    const { f } = await shell(true)
+    await screen.findByText('登录账号')
+    expect(screen.queryByRole('button', { name: '单位操作审计' })).not.toBeInTheDocument()
+    expect(calls(f)).toHaveLength(0)
+    expect(f.mock.calls.every(([url]) => ['/api/health', '/api/auth/login', '/api/me', '/api/me/sessions'].includes(url))).toBe(true)
+  })
 })

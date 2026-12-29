@@ -1,6 +1,7 @@
 package com.fireplatform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fireplatform.shared.ScopeFilter;
 import java.sql.DriverManager;
@@ -30,6 +31,40 @@ class ScopeFilterUnionRegressionTest {
             var placeOnly = filter.clause("d", List.of(), List.of("b-root"));
             assertThat(jdbc.queryForList("SELECT d.id FROM devices d WHERE " + placeOnly.sql(), String.class, placeOnly.bindings().toArray()))
                 .containsExactly("b-child-device");
+        }
+    }
+
+    @Test void limitAppliesToDistinctReachablePlacesNotOtherUnitsOrOverlappingRoots() throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL", "sa", "")) {
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            jdbc.execute("CREATE TABLE places(id VARCHAR PRIMARY KEY, tenant_id VARCHAR, parent_place_id VARCHAR)");
+            jdbc.execute("CREATE INDEX by_parent ON places(parent_place_id)");
+            jdbc.update("INSERT INTO places VALUES ('root','a',NULL),('unrelated','b',NULL)");
+            jdbc.update("INSERT INTO places SELECT 'p'||x,'a','root' FROM SYSTEM_RANGE(1,9999) AS rng(x)");
+            jdbc.execute("CREATE TABLE devices(id VARCHAR PRIMARY KEY, tenant_id VARCHAR, place_id VARCHAR)");
+            jdbc.update("INSERT INTO devices VALUES ('first','a','p1'),('last','a','p9999'),('other','b','unrelated')");
+            var filter = new ScopeFilter(jdbc);
+            var leaf = filter.clause("d", List.of(), List.of("p9999"));
+            assertThat(jdbc.queryForList("SELECT d.id FROM devices d WHERE " + leaf.sql(), String.class, leaf.bindings().toArray()))
+                .containsExactly("last");
+            var both = filter.clause("d", List.of(), List.of("root", "p1"));
+            assertThat(jdbc.queryForList("SELECT d.id FROM devices d WHERE " + both.sql(), String.class, both.bindings().toArray()))
+                .containsExactlyInAnyOrder("first", "last");
+            jdbc.update("INSERT INTO places VALUES ('extra','a','p9999')");
+            assertThatThrownBy(() -> filter.clause("d", List.of(), List.of("root")))
+                .isInstanceOf(com.fireplatform.shared.ApiError.class);
+        }
+    }
+
+    @Test void cyclesTerminateAndForeignParentReferencesNeverExtendTheSelectedBranch() throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL", "sa", "")) {
+            var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            jdbc.execute("CREATE TABLE places(id VARCHAR PRIMARY KEY, tenant_id VARCHAR, parent_place_id VARCHAR)");
+            jdbc.update("INSERT INTO places VALUES ('p','a','q'),('q','a','p'),('outside','b','q')");
+            var filter = new ScopeFilter(jdbc);
+            var branch = filter.clause("d", List.of(), List.of("p", "q"));
+            assertThat(jdbc.queryForList("SELECT d.place_id FROM (SELECT id AS place_id FROM places) d WHERE " + branch.sql(),
+                String.class, branch.bindings().toArray())).containsExactlyInAnyOrder("p", "q");
         }
     }
 

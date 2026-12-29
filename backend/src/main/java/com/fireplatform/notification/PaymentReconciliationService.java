@@ -136,7 +136,9 @@ public class PaymentReconciliationService {
             var row = parsed.byOrder().get(entry.getKey());
             if (row == null) {
                 if ("PAID".equals(order.status()))
-                    differences.add(difference("MISSING_BILL_ROW", order, null, "本地已支付订单未出现在当日成功交易对账单中"));
+                    differences.add(difference("MISSING_BILL_ROW", order, null, order.transactionId() == null
+                        ? "本地已到账但无微信交易凭据（历史缺证），未出现在当日成功交易对账单中"
+                        : "本地已支付订单未出现在当日成功交易对账单中"));
                 continue;
             }
             if (transactionUse.getOrDefault(row.transactionId(), 0) > 1)
@@ -149,7 +151,9 @@ public class PaymentReconciliationService {
                     differences.add(difference("STATE_MISMATCH", order, row, "本地已支付但对账单交易状态不是 SUCCESS"));
                 if (row.amountCents() != expected)
                     differences.add(difference("AMOUNT_MISMATCH", order, row, "本地入账金额与对账单订单金额不一致"));
-                if (order.transactionId() != null && !order.transactionId().equals(row.transactionId()))
+                if (order.transactionId() == null)
+                    differences.add(difference("HISTORICAL_MISSING_EVIDENCE", order, row, "本地已到账但缺少微信交易号（历史缺证），不能据此确认微信实付"));
+                else if (!order.transactionId().equals(row.transactionId()))
                     differences.add(difference("TRANSACTION_MISMATCH", order, row, "本地交易号与对账单微信订单号不一致"));
             } else if ("SUCCESS".equals(row.tradeState())) {
                 differences.add(difference("BILL_PAID_LOCAL_UNPAID", order, row, "对账单显示已支付但本地未入账；需要显式查单核验，不会自动入账"));
@@ -186,7 +190,7 @@ public class PaymentReconciliationService {
         LocalDate day = LocalDate.parse(billDate, BILL_DATE);
         OffsetDateTime start = day.atStartOfDay(BEIJING).toOffsetDateTime();
         OffsetDateTime end = day.plusDays(1).atStartOfDay(BEIJING).toOffsetDateTime();
-        var list = jdbc.query("SELECT id,out_trade_no,status,transaction_id,paid_amount_cents,amount_cents FROM notification_resource_orders WHERE out_trade_no IS NOT NULL AND ((paid_at>=? AND paid_at<?) OR (paid_at IS NULL AND created_at>=? AND created_at<?))",
+        var list = jdbc.query("SELECT id,out_trade_no,status,transaction_id,paid_amount_cents,amount_cents FROM notification_resource_orders WHERE out_trade_no IS NOT NULL AND COALESCE(recharge_kind,'WECHAT')='WECHAT' AND ((paid_at>=? AND paid_at<?) OR (paid_at IS NULL AND created_at>=? AND created_at<?))",
             (rs, n) -> new LocalOrder(rs.getString("id"), rs.getString("out_trade_no"), rs.getString("status"),
                 rs.getString("transaction_id"), rs.getObject("paid_amount_cents", Long.class), rs.getLong("amount_cents")),
             start, end, start, end);

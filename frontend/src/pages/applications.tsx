@@ -339,7 +339,7 @@ function Content({ permissions }: { permissions: string[] }) {
       <form className="form-stack" onSubmit={submitApp}>
         {mode === 'create' && <TargetUnitSelect audience="management" permissions={permissions}
           value={targetUnit} onChange={setTargetUnit} disabled={busy}/>}
-        {mode === 'create' && <p className="muted-note">目标单位只影响本次写入，不改变左侧读取范围。应用与厂家来源账号分开建模。</p>}
+        {mode === 'create' && <p className="muted-note">目标单位只影响本次写入，不改变当前读取范围。应用与厂家来源账号分开建模。</p>}
         <div className="field"><Label htmlFor="application-name">应用名称</Label><Input id="application-name" value={name} maxLength={200} onChange={event => setName(event.target.value)} required/></div>
         <div className="field"><Label htmlFor="application-description">说明</Label><textarea id="application-description" className="native-select" rows={3} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}/></div>
         <div className="field"><Label htmlFor="application-reason">变更原因</Label><Input id="application-reason" value={reason} maxLength={1000} onChange={event => setReason(event.target.value)} required/></div>

@@ -89,13 +89,12 @@ public class HikvisionIngestion {
         String key=switch(stream){case FAULT->text(record,"faultID");case ALARM->text(record,"alarmID");case UNIT->text(record,"unitID");case DEVICE_EVENT->{String id=nativeEventId(record);yield id==null?null:Objects.toString(resource,"")+"|"+id;}default->resource;};
         OffsetDateTime observed=sourceObserved(stream,record,flat);
         if(monitor)key=resource+":"+Objects.toString(observed,"")+":"+sha;
-        if(stream==HikvisionClient.Stream.DEVICE_EVENT&&key==null)key="HASH:"+sha;
-        if(key==null||key.length()>200)key="HASH:"+sha;
+        key=recordKey(key,sha);
         if(stream==HikvisionClient.Stream.DEVICE||stream==HikvisionClient.Stream.SENSOR) {
             discover(stream,record,received);
             jdbc.update("UPDATE hikvision_discovered_devices SET source_created_at=? WHERE external_id=? AND source_created_at IS NULL",timestamp(record,"createTime"),resource);
         }
-        if(monitor&&resource!=null&&observed!=null) {
+        if(monitor&&resource!=null&&observed!=null&&!observed.isAfter(received)) {
             jdbc.update("UPDATE hikvision_discovered_devices SET last_observed_at=?,online_state=COALESCE(?,online_state) WHERE external_id=? AND (last_observed_at IS NULL OR last_observed_at<=?)",observed,text(record,"onlineState"),resource,observed);
             for(JsonNode reading:monitorReadings(record,flat)) {
                 String code=text(reading,"monitorType"),circuit=text(reading,"circuitNo"),metric=catalog.metric(code,circuit);
@@ -157,7 +156,7 @@ public class HikvisionIngestion {
         if(stream==HikvisionClient.Stream.DEVICE_EVENT){event(rawId,record,resource,observed,received,externalEffectsAllowed);return;}
         if(stream==HikvisionClient.Stream.ALARM){alarm(rawId,record,resource,observed,received,externalEffectsAllowed);return;}
         if(stream==HikvisionClient.Stream.FAULT){fault(rawId,record,resource,observed,received,externalEffectsAllowed);return;}
-        monitor(rawId,record,resource,observed,received,stream==HikvisionClient.Stream.MONITOR,ingress,externalEffectsAllowed);
+        monitor(rawId,record,resource,observed,received,stream,ingress,externalEffectsAllowed);
     }
     private Device currentOwner(String resource,boolean lock) {
         var linked=jdbc.query("SELECT d.id,d.tenant_id,d.name,d.address FROM hikvision_discovered_devices h JOIN devices d ON d.id=h.local_device_id WHERE h.external_id=? AND d.is_simulated=FALSE"+(lock?" FOR UPDATE":""),
@@ -165,15 +164,15 @@ public class HikvisionIngestion {
         return linked.isEmpty()?null:linked.getFirst();
     }
     /** Resolves the owner recorded when the source occurrence first arrived; never the current binding. */
-    private SourceOwner alarmOwner(String sourceAlarmId) {
-        var rows=jdbc.query("SELECT s.external_device_id,s.local_alarm_id,a.tenant_id,a.device_id,d.name,d.address FROM hikvision_alarm_state s LEFT JOIN alarms a ON a.id=s.local_alarm_id LEFT JOIN devices d ON d.id=a.device_id AND d.tenant_id=a.tenant_id WHERE s.source_alarm_id=?",
-            (r,n)->new SourceOwner(r.getString(1),r.getString(2),r.getString(3)==null||r.getString(4)==null?null:new Device(r.getString(4),r.getString(3),r.getString(5),r.getString(6))),sourceAlarmId);
+    private SourceOwner alarmOwner(String sourceAlarmId,String resource) {
+        var rows=jdbc.query("SELECT s.external_device_id,s.local_alarm_id,a.tenant_id,a.device_id,d.name,d.address FROM hikvision_alarm_state s LEFT JOIN alarms a ON a.id=s.local_alarm_id LEFT JOIN devices d ON d.id=a.device_id AND d.tenant_id=a.tenant_id WHERE s.source_alarm_id=? AND s.external_device_id=?",
+            (r,n)->new SourceOwner(r.getString(1),r.getString(2),r.getString(3)==null||r.getString(4)==null?null:new Device(r.getString(4),r.getString(3),r.getString(5),r.getString(6))),sourceAlarmId,resource);
         if(rows.isEmpty())return null;
         return rows.getFirst();
     }
-    private SourceOwner faultOwner(String sourceFaultId) {
-        var rows=jdbc.query("SELECT s.external_device_id,s.normalized_event_id,d.tenant_id,d.id,d.name,d.address FROM hikvision_fault_state s LEFT JOIN legacy_ingest_events e ON e.id=s.normalized_event_id LEFT JOIN hikvision_raw_records r ON r.id=s.latest_raw_id LEFT JOIN devices d ON d.id=COALESCE(e.device_id,r.applied_device_id) WHERE s.source_fault_id=?",
-            (r,n)->new SourceOwner(r.getString(1),null,r.getString(3)==null||r.getString(4)==null?null:new Device(r.getString(4),r.getString(3),r.getString(5),r.getString(6))),sourceFaultId);
+    private SourceOwner faultOwner(String sourceFaultId,String resource) {
+        var rows=jdbc.query("SELECT s.external_device_id,s.normalized_event_id,d.tenant_id,d.id,d.name,d.address FROM hikvision_fault_state s LEFT JOIN legacy_ingest_events e ON e.id=s.normalized_event_id LEFT JOIN hikvision_raw_records r ON r.id=s.latest_raw_id LEFT JOIN devices d ON d.id=COALESCE(e.device_id,r.applied_device_id) WHERE s.source_fault_id=? AND s.external_device_id=?",
+            (r,n)->new SourceOwner(r.getString(1),null,r.getString(3)==null||r.getString(4)==null?null:new Device(r.getString(4),r.getString(3),r.getString(5),r.getString(6))),sourceFaultId,resource);
         return rows.isEmpty()?null:rows.getFirst();
     }
     /**
@@ -189,16 +188,16 @@ public class HikvisionIngestion {
     }
     private void fault(String rawId,JsonNode record,String resource,OffsetDateTime observed,OffsetDateTime received,boolean externalEffectsAllowed) {
         String id=text(record,"faultID"),code=text(record,"faultType");if(id==null||code==null){error(rawId,"FAULT_ID_OR_TYPE_MISSING");return;}
-        if(observed==null){error(rawId,"FAULT_SOURCE_TIME_MISSING");return;}
+        if(id.length()>128){error(rawId,"FAULT_ID_TOO_LONG");return;}
+        if(code.length()>64){error(rawId,"FAULT_TYPE_TOO_LONG");return;}
         String state=text(record,"faultState");
         if(state!=null&&!"0".equals(state)&&!"1".equals(state)){error(rawId,"FAULT_STATE_UNKNOWN");return;}
         OffsetDateTime started=timestamp(record,"faultStartTime"),stopped=timestamp(record,"faultStopTime");
-        OffsetDateTime first=started==null?observed:started;
-        if(stopped!=null&&stopped.isBefore(first)){error(rawId,"FAULT_RECOVERY_TIME_INVALID");return;}
-        if(started!=null&&started.isAfter(observed)){error(rawId,"FAULT_START_TIME_INVALID");return;}
+        OffsetDateTime first=started!=null?started:observed;
+        if(stopped!=null&&first!=null&&stopped.isBefore(first)){error(rawId,"FAULT_RECOVERY_TIME_INVALID");return;}
+        if(started!=null&&observed!=null&&started.isAfter(observed)){error(rawId,"FAULT_START_TIME_INVALID");return;}
         Boolean evidence=stopped!=null?Boolean.TRUE:"1".equals(state)?Boolean.TRUE:"0".equals(state)?Boolean.FALSE:null;
-        SourceOwner prior=faultOwner(id);
-        if(prior!=null&&!Objects.equals(prior.externalDevice(),resource)){error(rawId,"EXTERNAL_RESOURCE_MISMATCH");return;}
+        SourceOwner prior=faultOwner(id,resource);
         Device device;
         if(prior!=null) {
             if(prior.device()==null){error(rawId,"ORIGINAL_OWNER_UNKNOWN");return;}
@@ -215,7 +214,7 @@ public class HikvisionIngestion {
             var events=jdbc.queryForList("SELECT id FROM legacy_ingest_events WHERE message_id=? AND kind='FAULT'",String.class,rawId);
             if(!events.isEmpty())event=events.getFirst();
             jdbc.update("INSERT INTO hikvision_fault_state(source_fault_id,external_device_id,normalized_event_id,source_code,source_label,source_start_time,source_stop_time,source_recovered,latest_raw_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                id,resource,event,code,catalog.faultLabel(code),started,stopped,evidence,rawId,received);
+                id,resource,event,code,catalog.faultLabel(code),first,stopped,evidence,rawId,received);
             applied(rawId,device,received);
             return;
         }
@@ -223,25 +222,27 @@ public class HikvisionIngestion {
         // Optional evidence is applied through separate SET clauses so no untyped NULL parameter reaches PostgreSQL.
         var sets=new ArrayList<String>();var args=new ArrayList<Object>();
         if(event!=null){sets.add("normalized_event_id=COALESCE(normalized_event_id,?)");args.add(event);}
-        if(started!=null){sets.add("source_start_time=CASE WHEN source_start_time IS NULL OR source_start_time>? THEN ? ELSE source_start_time END");args.add(started);args.add(started);}
+        if(first!=null){sets.add("source_start_time=CASE WHEN source_start_time IS NULL OR source_start_time>? THEN ? ELSE source_start_time END");args.add(first);args.add(first);}
         if(stopped!=null){sets.add("source_stop_time=CASE WHEN source_stop_time IS NULL OR source_stop_time<? THEN ? ELSE source_stop_time END");args.add(stopped);args.add(stopped);}
         if(evidence!=null){sets.add("source_recovered=CASE WHEN COALESCE(source_recovered,FALSE)=TRUE THEN TRUE ELSE ? END");args.add(evidence);}
         sets.add("latest_raw_id=?");args.add(rawId);sets.add("updated_at=?");args.add(received);args.add(id);
-        jdbc.update("UPDATE hikvision_fault_state SET "+String.join(",",sets)+" WHERE source_fault_id=?",args.toArray());
+        args.add(resource);
+        jdbc.update("UPDATE hikvision_fault_state SET "+String.join(",",sets)+" WHERE source_fault_id=? AND external_device_id=?",args.toArray());
         appliedTo(rawId,device,received);
     }
     private void alarm(String rawId,JsonNode record,String resource,OffsetDateTime observed,OffsetDateTime received,boolean externalEffectsAllowed) {
         String id=text(record,"alarmID"),code=text(record,"alarmType");
         if(id==null||code==null){error(rawId,"ALARM_ID_OR_TYPE_MISSING");return;}
+        if(id.length()>128){error(rawId,"ALARM_ID_TOO_LONG");return;}
+        if(code.length()>64){error(rawId,"ALARM_TYPE_TOO_LONG");return;}
         if(catalog.simulatedAlarm(code)){error(rawId,"SOURCE_SIMULATED_ALARM");return;}
         if(!catalog.fire(code)){error(rawId,"UNMAPPED_ALARM_TYPE:"+code);return;}
         String state=text(record,"alarmState");
         if(!"0".equals(state)&&!"1".equals(state)){error(rawId,"ALARM_STATE_UNKNOWN");return;}
         OffsetDateTime stopped=timestamp(record,"alarmStopTime");
-        // A recovery without a source time has no causal proof; an ongoing fire without one is still real risk.
-        if("1".equals(state)&&(observed==null||stopped==null||stopped.isBefore(observed))){error(rawId,"ALARM_RECOVERY_TIME_INVALID");return;}
-        SourceOwner prior=alarmOwner(id);
-        if(prior!=null&&!Objects.equals(prior.externalDevice(),resource)){error(rawId,"EXTERNAL_RESOURCE_MISMATCH");return;}
+        // A recovery needs causal and non-future proof; an ongoing fire without time is still real risk.
+        if("1".equals(state)&&(observed==null||stopped==null||stopped.isBefore(observed)||stopped.isAfter(received))){error(rawId,"ALARM_RECOVERY_TIME_INVALID");return;}
+        SourceOwner prior=alarmOwner(id,resource);
         Device device;
         if(prior!=null) {
             if(prior.device()==null||prior.localId()==null){error(rawId,"ORIGINAL_OWNER_UNKNOWN");return;}
@@ -253,25 +254,29 @@ public class HikvisionIngestion {
         }
         String alarm=prior==null?null:prior.localId();
         if(alarm==null) {
-            alarm=alarms.fire(device.tenant(),device.id(),device.name(),device.address(),observed);
+            alarm=alarms.fire(device.tenant(),device.id(),device.name(),device.address(),observed,received,!externalEffectsAllowed || "1".equals(state));
             ObjectNode params=json.createObjectNode();params.put("source","HIKVISION_FIRECLOUD").put("source_event_id",id).put("source_alarm_type",code).put("source_alarm_label",catalog.alarmLabel(code));
             writeEvent(rawId,device,resource,"ALARM","HIKVISION_ALARM",params,observed,received,alarm,externalEffectsAllowed);
             jdbc.update("INSERT INTO hikvision_alarm_state(source_alarm_id,external_device_id,local_alarm_id,source_code,source_start_time,source_stop_time,latest_raw_id,updated_at) VALUES(?,?,?,?,?,?,?,?)",id,resource,alarm,code,observed,stopped,rawId,received);
         }
         long occurrences=record.path("alarmNum").canConvertToLong()?record.path("alarmNum").asLong():1;
-        OffsetDateTime latest=timestamp(record,"alarmTime");if(latest==null||observed!=null&&latest.isBefore(observed))latest=observed;
+        OffsetDateTime alarmTime=timestamp(record,"alarmTime");
+        OffsetDateTime latest=alarmTime!=null&&!alarmTime.isAfter(received)?alarmTime:null;
+        if(observed!=null&&!observed.isAfter(received)&&(latest==null||latest.isBefore(observed)))latest=observed;
         jdbc.update("UPDATE alarms SET occurrence_count=CASE WHEN occurrence_count<? THEN ? ELSE occurrence_count END,last_event_at=CASE WHEN last_event_at IS NULL OR last_event_at<? THEN ? ELSE last_event_at END WHERE id=? AND tenant_id=? AND is_simulated=FALSE",Math.max(1,occurrences),Math.max(1,occurrences),latest,latest,alarm,device.tenant());
-        if("1".equals(state)&&stopped!=null&&!stopped.isBefore(observed)) {
-            alarms.recoverAlarm(device.tenant(),device.id(),alarm,stopped);
-            jdbc.update("UPDATE hikvision_alarm_state SET source_stop_time=CASE WHEN source_stop_time IS NULL OR source_stop_time<? THEN ? ELSE source_stop_time END,latest_raw_id=?,updated_at=? WHERE source_alarm_id=?",stopped,stopped,rawId,received,id);
-        } else jdbc.update("UPDATE hikvision_alarm_state SET latest_raw_id=?,updated_at=? WHERE source_alarm_id=?",rawId,received,id);
-        jdbc.update("UPDATE devices SET physical_state=? WHERE id=?",alarms.hasActiveFire(device.tenant(),device.id())?"FIRE":"NORMAL",device.id());
+        if("1".equals(state)&&stopped!=null&&!stopped.isBefore(observed)&&!stopped.isAfter(received)) {
+            if (!alarms.recoverAlarm(device.tenant(),device.id(),alarm,stopped))
+                jdbc.update("UPDATE alarms SET physical_state='NORMAL' WHERE tenant_id=? AND id=? AND history_only=TRUE",device.tenant(),alarm);
+            jdbc.update("UPDATE hikvision_alarm_state SET source_stop_time=CASE WHEN source_stop_time IS NULL OR source_stop_time<? THEN ? ELSE source_stop_time END,latest_raw_id=?,updated_at=? WHERE source_alarm_id=? AND external_device_id=?",stopped,stopped,rawId,received,id,resource);
+        } else jdbc.update("UPDATE hikvision_alarm_state SET latest_raw_id=?,updated_at=? WHERE source_alarm_id=? AND external_device_id=?",rawId,received,id,resource);
+        if(externalEffectsAllowed) jdbc.update("UPDATE devices SET physical_state=? WHERE id=?",alarms.hasActiveFire(device.tenant(),device.id())?"FIRE":"NORMAL",device.id());
         if(prior==null) { if(observed==null) appliedTo(rawId,device,received); else applied(rawId,device,received); } else appliedTo(rawId,device,received);
     }
-    private void monitor(String rawId,JsonNode record,String resource,OffsetDateTime observed,OffsetDateTime received,boolean currentSnapshot,String ingress,boolean externalEffectsAllowed) {
-        boolean flat=flatMonitor(record);
+    private void monitor(String rawId,JsonNode record,String resource,OffsetDateTime observed,OffsetDateTime received,HikvisionClient.Stream stream,String ingress,boolean externalEffectsAllowed) {
+        boolean flat=flatMonitor(record),currentSnapshot=stream==HikvisionClient.Stream.MONITOR,backfill=stream==HikvisionClient.Stream.HISTORY_MONITOR;
         if(flat&&!"HIKVISION_PUSH".equals(ingress)){error(rawId,"FLAT_MONITOR_REQUIRES_PUSH");return;}
         if(observed==null){error(rawId,"MONITOR_SOURCE_TIME_MISSING");return;}
+        if(observed.isAfter(received)){error(rawId,"MONITOR_SOURCE_TIME_FUTURE");return;}
         List<JsonNode> readings=monitorReadings(record,flat);if(readings.isEmpty()){error(rawId,"MONITOR_DATA_MISSING");return;}
         Device device=currentOwner(resource,true);
         if(device==null){error(rawId,"PENDING_ASSIGNMENT");return;}
@@ -290,10 +295,12 @@ public class HikvisionIngestion {
         // Flat pushes are real measurements: one history sample that also feeds the current projection.
         // Polling snapshots stay current-only and historical measurements stay history-only.
         boolean history=!currentSnapshot||flat;
+        String method=history?(backfill?"HIKVISION_HISTORY_MONITOR":"HIKVISION_MONITOR"):"HIKVISION_CURRENT_MONITOR";
         if(history&&!retainUnrecordedMonitor(device.tenant(),device.id(),observed,params,metadata)){applied(rawId,device,received);return;}
-        writeEvent(rawId,device,resource,history?"PARAM":"OTHER",history?"HIKVISION_MONITOR":"HIKVISION_CURRENT_MONITOR",params,observed,received,null,externalEffectsAllowed);
-        // Snapshots and historical measurements are separate projections, never double-counted.
-        if(params.has("battery")&&"%".equals(params.path("source_metrics").path("battery").path("unit").asText())) {
+        writeEvent(rawId,device,resource,history?"PARAM":"OTHER",method,params,observed,received,null,externalEffectsAllowed);
+        // Future, replay and historical backfill battery samples never become the current device value
+        // or block a later real report with a lower source time.
+        if(externalEffectsAllowed&&!backfill&&params.has("battery")&&"%".equals(params.path("source_metrics").path("battery").path("unit").asText())) {
             BigDecimal percent=params.path("battery").decimalValue();
             if(percent.signum()>=0&&percent.compareTo(BigDecimal.valueOf(100))<=0) {
                 if(jdbc.queryForObject("SELECT COUNT(*) FROM real_device_battery_observations WHERE tenant_id=? AND device_id=? AND observed_at=? AND battery_percent=?",Long.class,device.tenant(),device.id(),observed,percent)==0)
@@ -315,7 +322,7 @@ public class HikvisionIngestion {
         var metrics=new ArrayList<String>();
         params.fieldNames().forEachRemaining(key->{JsonNode value=params.get(key);if(!"source".equals(key)&&!"source_event_id".equals(key)&&!"source_metrics".equals(key)&&value.isNumber())metrics.add(key);});
         if(metrics.isEmpty())return false;
-        var rows=jdbc.queryForList("SELECT params_json FROM legacy_ingest_events WHERE tenant_id=? AND device_id=? AND kind='PARAM' AND method='HIKVISION_MONITOR' AND observed_at=?",String.class,tenant,deviceId,observed);
+        var rows=jdbc.queryForList("SELECT params_json FROM legacy_ingest_events WHERE tenant_id=? AND device_id=? AND kind='PARAM' AND method IN ('HIKVISION_MONITOR','HIKVISION_HISTORY_MONITOR') AND observed_at=?",String.class,tenant,deviceId,observed);
         if(rows.isEmpty())return true;
         var existing=new ArrayList<JsonNode>();
         for(String raw:rows){JsonNode parsed=parseParams(raw);if(parsed!=null)existing.add(parsed);}
@@ -365,7 +372,8 @@ public class HikvisionIngestion {
         if(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages WHERE id=?",Long.class,rawId)==0)
             jdbc.update("INSERT INTO legacy_ingest_messages(id,tenant_id,ingress,vendor_platform,external_key,vendor_device_id,device_id,payload_raw,payload_sha256,payload_bytes,received_at,observed_at,state,duplicate_count) VALUES(?,?,?,'hikvision_firecloud',?,?,?,?,?,?,?,?,'NORMALIZED',0)",rawId,device.tenant(),ingress,rawId,resource,device.id(),payload,hash(payload),payload.getBytes(StandardCharsets.UTF_8).length,received,observed);
         String measurementKind="HIKVISION_CURRENT_MONITOR".equals(method)?"PARAM":kind;
-        sink.accept(rawId,new LegacyNormalizedEvent(device.tenant(),device.id(),resource,"hikvision_firecloud",measurementKind,observed,null,false,List.of(new LegacyNormalizedEvent.LegacyEvent(kind,method,params.toString(),observed))));
+        var normalized=new LegacyNormalizedEvent(device.tenant(),device.id(),resource,"hikvision_firecloud",measurementKind,observed,null,false,List.of(new LegacyNormalizedEvent.LegacyEvent(kind,method,params.toString(),observed)));
+        if(externalEffectsAllowed)sink.accept(rawId,normalized);else sink.acceptHistory(rawId,normalized);
         if(externalEffectsAllowed) publishHikFact(rawId,device,resource,kind,method,params,observed,received,alarmId,payload);
     }
     /** Exactly one immutable application fact per written Hik source occurrence; replay/reparse never reach here. */
@@ -397,7 +405,7 @@ public class HikvisionIngestion {
                 jdbc.update("INSERT INTO hikvision_metric_catalog(metric_key,source_code,label,last_seen_at) VALUES(?,?,?,?)",metric,code,label,received);
         }
     }
-    private void applied(String rawId,Device device,OffsetDateTime received){jdbc.update("UPDATE hikvision_raw_records SET applied_device_id=?,applied_at=?,apply_error=NULL WHERE id=?",device.id(),received,rawId);jdbc.update("UPDATE devices SET integration_state='CONNECTED' WHERE id=?",device.id());}
+    private void applied(String rawId,Device device,OffsetDateTime received){jdbc.update("UPDATE hikvision_raw_records SET applied_device_id=?,applied_at=?,apply_error=NULL WHERE id=?",device.id(),received,rawId);}
     /** Historical occurrence updates bind to the original owner without claiming connectivity for it. */
     private void appliedTo(String rawId,String deviceId,OffsetDateTime received){jdbc.update("UPDATE hikvision_raw_records SET applied_device_id=?,applied_at=?,apply_error=NULL WHERE id=?",deviceId,received,rawId);}
     private void appliedTo(String rawId,Device device,OffsetDateTime received){appliedTo(rawId,device.id(),received);}
@@ -429,7 +437,7 @@ public class HikvisionIngestion {
     }
     private static OffsetDateTime sourceObserved(HikvisionClient.Stream stream,JsonNode record,boolean flat) {
         return switch(stream) {
-            case FAULT->{OffsetDateTime time=timestamp(record,"faultTime");yield time!=null?time:timestamp(record,"faultStartTime");}
+            case FAULT->{OffsetDateTime start=timestamp(record,"faultStartTime");yield start!=null?start:timestamp(record,"faultTime");}
             case ALARM->timestamp(record,"alarmStartTime");
             case MONITOR,HISTORY_MONITOR->timestamp(record,flat?"happenTime":"monitorTime");
             case DEVICE_EVENT->timestamp(record,"happenTime");
@@ -439,5 +447,11 @@ public class HikvisionIngestion {
     private JsonNode parseParams(String value){try{return json.readTree(value);}catch(com.fasterxml.jackson.core.JsonProcessingException e){return null;}}
     public static String text(JsonNode record,String name){JsonNode value=record.get(name);if(value==null||!value.isValueNode()||value.isNull())return null;String text=value.asText().trim();return text.isEmpty()?null:text;}
     public static OffsetDateTime timestamp(JsonNode record,String name){String value=text(record,name);if(value==null)return null;try{return OffsetDateTime.parse(value);}catch(RuntimeException e){return null;}}
+    /** Payload text may change across reports; only an identity-less record falls back to its payload hash. */
+    private static String recordKey(String identity,String payloadSha){
+        if(identity==null||identity.isBlank())return "HASH:"+payloadSha;
+        if(identity.length()<=200)return identity;
+        return "HID:"+hash(identity);
+    }
     private static String hash(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException("SHA-256 unavailable");}}
 }

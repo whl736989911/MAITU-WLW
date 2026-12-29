@@ -83,7 +83,7 @@ public class DeviceBulkService {
         }
         var created=new HashMap<Integer,String>();
         for(var row:preview.rows()) {
-            var result=devices.register(actor,tenant,UUID.randomUUID().toString(),new DeviceInputs.Register(row.name(),row.deviceEui(),row.address(),row.placeId(),row.productVersionId(),row.systemType(),row.deviceCategory()),"bulk-import","management");
+            var result=devices.register(actor,tenant,UUID.randomUUID().toString(),new DeviceInputs.Register(row.name(),row.deviceEui(),row.address(),row.placeId(),row.productVersionId(),row.systemType(),row.deviceCategory(),null,null,null),"bulk-import","management");
             created.put(row.rowNo(),result.id());
         }
         jdbc.update("INSERT INTO device_import_jobs(id,tenant_id,source_sha256,status,row_count,ok_count,error_count,actor_id,reason,created_at) VALUES(?,?,?,'CONFIRMED',?,?,0,?,?,?)",id,tenant,preview.sourceSha256(),preview.rows().size(),preview.okCount(),actor.user().id(),reason.trim(),now);

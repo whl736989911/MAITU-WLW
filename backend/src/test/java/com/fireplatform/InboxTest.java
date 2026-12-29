@@ -53,6 +53,30 @@ class InboxTest {
     String login(String name,String password,String audience) throws Exception { return body(call(HttpMethod.POST,"/api/auth/login",null,null,null,Map.of("username",name,"password",password,"audience",audience)).andExpect(status().isOk())).get("access_token").asText(); }
     String activate(String name,String audience) throws Exception { String token=login(name,INITIAL,audience); call(HttpMethod.POST,"/api/auth/change-password",token,null,null,Map.of("current_password",INITIAL,"new_password",CUSTOMER_NEXT)).andExpect(status().isNoContent()); return login(name,CUSTOMER_NEXT,audience); }
 
+    @Test void workspacePreferencesFollowOnlyTheOwnerAndRejectStaleWrites() throws Exception {
+        String path="/api/management/me/navigation";
+        var layout=Map.of("assets",Map.of("visible",List.of("distribution","devices"),"more",List.of("profiles"),"landing","distribution"));
+        var input=Map.of("revision",0,"layouts",layout);
+        call(HttpMethod.PUT,path,root,null,null,input).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+        String next=login("admin",PASSWORD,"management");
+        call(HttpMethod.GET,path,next,null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.layouts.assets.visible[0]").value("distribution"))
+            .andExpect(jsonPath("$.layouts.assets.more[0]").value("profiles"));
+        call(HttpMethod.PUT,path,next,null,null,input).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+        call(HttpMethod.PUT,path,next,null,null,Map.of("revision",0,"layouts",Map.of())).andExpect(status().isConflict());
+        call(HttpMethod.PUT,path,next,null,null,Map.of("revision",1,"layouts",Map.of("assets",Map.of("visible",List.of("devices"),"more",List.of("devices"))))).andExpect(status().isBadRequest());
+        call(HttpMethod.POST,"/api/management/platform-users",root,null,UUID.randomUUID().toString(),
+            Map.of("username","nav-reader","name","Nav reader","initial_password",INITIAL,"permissions",List.of("device:read"),"tenant_ids",List.of("tenant-a"))).andExpect(status().isOk());
+        String reader=activate("nav-reader","management");
+        call(HttpMethod.GET,path,reader,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.layouts").isEmpty());
+        call(HttpMethod.PUT,path,reader,null,null,input).andExpect(status().isOk());
+        String customer=activate("customer-a","customer");
+        call(HttpMethod.GET,path,customer,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.PUT,path,customer,null,null,input).andExpect(status().isForbidden());
+        call(HttpMethod.PUT,path,next,null,null,Map.of("revision",1,"layouts",Map.of())).andExpect(status().isOk());
+        call(HttpMethod.GET,path,reader,null,null,null).andExpect(jsonPath("$.layouts.assets.landing").value("distribution"));
+    }
+
     @Test void publishFansOutAndEachUserReadsAndHandlesIndependently() throws Exception {
         var published=body(call(HttpMethod.POST,"/api/management/user-messages/publish",root,"tenant-a",null,Map.of("kind","SYSTEM","title","演练通知","body","这是站内消息演练","reason","N13 投递")).andExpect(status().isOk()));
         assertThat(published.get("delivered").asInt()).isEqualTo(1);
@@ -95,21 +119,45 @@ class InboxTest {
         call(HttpMethod.POST,"/api/me/messages/"+id+"/handle",customer,null,null,Map.of("expected_revision",0)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REVISION_CONFLICT"));
     }
 
-    @Test void personalCenterListsSessionsAndRevokesOthers() throws Exception {
+    @Test void directorySeparatesGlobalAndScopedAccountsAndRejectsUnprivilegedReaders() throws Exception {
+        String path="/api/management/accounts?scope_selected=true&scope_tenant_ids=tenant-a";
+        call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(2))
+            .andExpect(jsonPath("$.items[*].username").value(org.hamcrest.Matchers.containsInAnyOrder("admin","customer-a")));
+        call(HttpMethod.GET,"/api/management/accounts?scope_selected=true",root,null,null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].username").value("admin"));
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='platform-users:read'");
+        call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].username").value("customer-a"));
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='users:read'");
+        call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isForbidden());
+    }
+
+    @Test void capacityIsPlatformOnlyAndDoesNotMakeUpInMemoryDiskData() throws Exception {
+        String path="/api/management/platform-operations/capacity";
+        call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.current.cores").isNumber())
+            .andExpect(jsonPath("$.current.database_bytes").doesNotExist())
+            .andExpect(jsonPath("$.samples").isEmpty());
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='platform-ops:read'");
+        call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.GET,path,activate("customer-a","customer"),null,null,null).andExpect(status().isForbidden());
+    }
+
+    @Test void personalCenterDoesNotRequireInboxOrAllowInterferingWithAnotherSession() throws Exception {
         String first=activate("customer-a","customer");
         String second=login("customer-a",CUSTOMER_NEXT,"customer");
+        jdbc.update("DELETE FROM user_permissions WHERE user_id=(SELECT id FROM app_users WHERE username='customer-a') AND permission='inbox:read'");
+        call(HttpMethod.GET,"/api/me/messages",second,null,null,null).andExpect(status().isForbidden());
         var profile=body(call(HttpMethod.GET,"/api/me",second,null,null,null).andExpect(status().isOk()));
         assertThat(profile.get("username").asText()).isEqualTo("customer-a");
-        var renamed=body(call(HttpMethod.PUT,"/api/me/profile",second,null,null,Map.of("name","客户新名")).andExpect(status().isOk()));
-        assertThat(renamed.get("name").asText()).isEqualTo("客户新名");
+        assertThat(profile.get("name").asText()).isEqualTo("customer-a");
         var sessions=body(call(HttpMethod.GET,"/api/me/sessions",second,null,null,null).andExpect(status().isOk()));
         assertThat(sessions.size()).isGreaterThanOrEqualTo(2);
         long current=0; for(JsonNode session:sessions) if(session.get("current").asBoolean()) current++;
         assertThat(current).isEqualTo(1);
-        var revoked=body(call(HttpMethod.POST,"/api/me/sessions/revoke-others",second,null,null,null).andExpect(status().isOk()));
-        assertThat(revoked.get("revoked").asInt()).isGreaterThanOrEqualTo(1);
-        // 当前会话仍有效，被撤销的旧会话失效。
-        call(HttpMethod.GET,"/api/me",second,null,null,null).andExpect(status().isOk());
-        call(HttpMethod.GET,"/api/me",first,null,null,null).andExpect(status().isUnauthorized());
+        call(HttpMethod.POST,"/api/auth/logout",second,null,null,null).andExpect(status().isNoContent());
+        call(HttpMethod.GET,"/api/me",first,null,null,null).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/me",second,null,null,null).andExpect(status().isUnauthorized());
     }
 }

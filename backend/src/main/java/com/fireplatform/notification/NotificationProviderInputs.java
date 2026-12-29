@@ -15,9 +15,9 @@ public final class NotificationProviderInputs {
                            @JsonDeserialize(using=TextOnly.class) String voiceEndpoint,
                            @JsonDeserialize(using=TextOnly.class) String accessKeyId,
                            @JsonDeserialize(using=TextOnly.class) String accessKeySecret,
-                           @JsonDeserialize(using=BooleanOnly.class) Boolean testModeEnabled,
-                           @JsonDeserialize(using=TextOnly.class) String testPhone,
+                           @JsonDeserialize(using=BooleanOnly.class) Boolean confirmLegacyOverrideClear,
                            @JsonDeserialize(using=IntegerOnly.class) Long expectedRevision) { }
     public record ProviderTest(@JsonDeserialize(using=TextOnly.class) String channel,
-                               @JsonDeserialize(using=TextOnly.class) String phone) { }
+                               @JsonDeserialize(using=TextOnly.class) String phone,
+                               @JsonDeserialize(using=BooleanOnly.class) Boolean confirmed) { }
 }

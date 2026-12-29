@@ -83,7 +83,7 @@ public class AlarmChangeChannelRuntime implements SmartLifecycle {
         if(!owns(connection,operation))return;var lease=connection.lease;
         // Snapshot proxy has already returned: neither a DB transaction nor a queued Identity crosses network I/O.
         if(TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("Channel send must be outside head transaction");
-        var head=heads.read(lease.actorId,lease.tenant);
+        var head=heads.read(lease.actorId,lease.tenant,"customer".equals(lease.audience));
         var current=authority.require(lease.tokenHash,lease.audience,lease.tenant);
         if(!owns(connection,operation))return;
         String cursor=AlarmChangeCursor.encode(new AlarmChangeCursor.Position(lease.tenant,lease.audience,AlarmChangeCursor.session(current.tokenHash()),head.stream(),head.sequence()));

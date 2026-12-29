@@ -39,7 +39,7 @@ function ParametersContent() {
   return <>
     <PageHeading eyebrow="PARAMETERS · 判定策略" title="设备策略" description="设置设备上报超时阈值，查看每台设备实际采用的规则。">
       <RefreshButton onClick={() => { definitions.refresh(); refreshPolicies() }}/><DataTransferActions kind="POLICY_DRAFTS" label="离线阈值配置" tenantId={targetTenant || undefined} filters={{ unit_ids: scopeTenantIds.join(','), place_ids: scopePlaceIds.join(',') }} onCompleted={receipt => { if ('plan_id' in receipt) refreshPolicies() }}/>
-      <PageHelp title="策略继承与生效边界"><p>优先级：单台设备 → 最近有配置的位置（含上级位置）→ 单位 → 全局。位置覆盖对本位置及未单独覆盖的下级设备生效。</p><p>在阈值内有有效上报（包括自检）即显示在线。超时且有独立周期上报证据才判离线，否则显示“上报超时，离线未确认”。连接状态不改变物理火警，也不会因此发送付费通知。</p><p>左侧范围只筛选读取，不会更改已经选定的编辑目标。</p></PageHelp>
+      <PageHelp title="策略继承与生效边界"><p>优先级：单台设备 → 最近有配置的位置（含上级位置）→ 单位 → 全局。位置覆盖对本位置及未单独覆盖的下级设备生效。</p><p>在阈值内有有效上报（包括自检）即显示在线。超时且有独立周期上报证据才判离线，否则显示“上报超时，离线未确认”。连接状态不改变物理火警，也不会因此发送付费通知。</p><p>当前范围只筛选读取，不会更改已经选定的编辑目标。</p></PageHelp>
     </PageHeading>
     <ParameterOverview definitions={definitions.data?.items ?? []} units={tree.data ?? []} scopeTenantIds={scopeTenantIds} scopePlaceIds={scopePlaceIds} scopeInitialized={scopeInitialized} scopeKey={`${scopeKey}:${policyRevision}`}/>
     <Card className="list-card"><CardHeader><CardTitle>调整上报超时阈值</CardTitle></CardHeader><CardContent>

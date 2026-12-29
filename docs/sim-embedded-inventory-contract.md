@@ -12,9 +12,9 @@ N03另片按已确认显式时区/提前重复次数收件范围配置且初始�
 
 仅新增V16四表：`sim_embedded_profiles`、`sim_embedded_profile_changes`、`sim_card_inventory`、`sim_card_inventory_changes`；50→54。V1..15/旧表数据不改，不回填内置资料、库存可用或绑定；profile以device_id为PK并复合(device_id,tenant_id)FK，inventory以card_id为PK并复合(card_id,tenant_id)FK。current显式UNIQUE(resource_id,tenant_id)供历史复合FK引用；历史同资源tenant FK/唯一(resource,revision)、内部actor_user_id及DB微秒时间；应用只追加，不宣称DB管理员防篡改。
 
-新增PLATFORM显式`sim-embedded:read/write`、`sim-inventory:read/write`，V16仅protected bootstrap-admin条件补这四权，不补普通账号、不由旧权暗授。Profile读要求device:read+sim-embedded:read，写再加sim-embedded:write；inventory读要求sim-cards:read+sim-inventory:read，写再加sim-inventory:write。每次fresh当前单位grant与权限，写当前密码；安全锁→device或card锁→本域state锁，实际writable RC；成功写state/history/SUCCESS audit/idempotency同事务。业务依赖仅shared/identity公开设施及公共`configuration.DatabaseTime`，不import simcard/simbinding/device内部类或跨域写服务，其余configuration内部实现也不依赖。
+新增PLATFORM显式`sim-embedded:read/write`、`sim-inventory:read/write`，V16仅protected bootstrap-admin条件补这四权，不补普通账号、不由旧权暗授。Profile读要求device:read+sim-embedded:read，写再加sim-embedded:write；inventory读要求sim-cards:read+sim-inventory:read，写再加sim-inventory:write。每次fresh当前单位grant与权限；安全锁→device或card锁→本域state锁，实际writable RC；成功写state/history/SUCCESS audit/idempotency同事务。业务依赖仅shared/identity公开设施及公共`configuration.DatabaseTime`，不import simcard/simbinding/device内部类或跨域写服务，其余configuration内部实现也不依赖。
 
-每个**新人工登记意图**成功均revision+1/一个不可变登记，包括字段或状态相同；不借N01 changed/noop丢弃本次依据。明确文案“再次登记会留记录”，不存在changed布尔。原key重放fresh安全/密码后返回原完整回执，不再业务读取/DomainClock/新时间/历史；fingerprint含tenant/op/resource/expected revision/规范业务字段及完整reason，不含密码。不同意图不能借原key。未知仅原意图原key重试，GET不证明未知提交；409需严格显式当前读后才能发新意图。
+每个**新人工登记意图**成功均revision+1/一个不可变登记，包括字段或状态相同；不借N01 changed/noop丢弃本次依据。明确文案“再次登记会留记录”，不存在changed布尔。原key重放在重新核验权限后返回原完整回执，不再业务读取/DomainClock/新时间/历史；fingerprint含tenant/op/resource/expected revision/规范业务字段及完整reason，不含密码。不同意图不能借原key。未知仅原意图原key重试，GET不证明未知提交；409需严格显式当前读后才能发新意图。
 
 ## 3. 内置人工资料（simembedded）
 
@@ -25,7 +25,7 @@ N03另片按已确认显式时区/提前重复次数收件范围配置且初始�
 - replaceability闭集UNKNOWN/REPLACEABLE/NOT_REPLACEABLE；management_party与fee_responsibility各自闭集UNKNOWN/PLATFORM/TENANT/MANUFACTURER/OTHER；reported_operator_status闭集UNKNOWN/ACTIVE/SUSPENDED/EXPIRED/CANCELLED/OTHER。不从EMBEDDED推其它轴。
 - expires_on=null或0001..9999真实Gregorian YYYY-MM-DD/SQL DATE。evidence_at=null或四位年份UTC Z、秒必需、最多6位小数；输出规范fixed6微秒Z，不经JS Date/Number毫秒截断。不加未来/滞后等业务限制。recorded_at仅DB登记时刻，不是evidence/实际同步时间。
 - GET `/api/management/embedded-sim-profiles?device_id=...`：恰一device_id，无其它query/body/Transfer-Encoding。
-- POST同base，无query，精确13键且全部必须出现：`device_id,iccid,carrier_name,replaceability,management_party,fee_responsibility,reported_operator_status,expires_on,evidence_at,source_note,expected_profile_revision,reason,actor_password`。只有iccid/两个日期允许null。namespace `sim-embedded-record`；返回精确Current DTO，revision=expected+1/规范字段与意图匹配。
+- POST同base，无query，字段见 [SimEmbeddedInputs](../backend/src/main/java/com/fireplatform/simembedded/SimEmbeddedInputs.java)。只有iccid/两个日期允许null。namespace `sim-embedded-record`；返回精确Current DTO，revision=expected+1/规范字段与意图匹配。
 - GET `/api/management/embedded-sim-profile-changes?device_id=...&page=...&size=...`；device_id必须且唯一，page/size可选。
 - HistoryItem精确8键：`change_id,device_id,tenant_id,revision,operation,profile,reason,recorded_at`；operation固定RECORD，profile为该登记的完整15键快照，device_id/tenant_id/revision/recorded_at须与外层一致且revision>0；change_id仅外层独立lowerUUID，不给profile私加第三身份字段。Page精确`items,total,page,size,pages`，total0→pages0；revision DESC/连续位置total-offset-i，不按时间排序，不联接当前人名/设备名冒过去。
 
@@ -34,7 +34,7 @@ N03另片按已确认显式时区/提前重复次数收件范围配置且初始�
 - 资源只引用旧REMOVABLE卡(card_id,tenant_id)，不写旧metadata、history或association。State精确6键：`card_id,tenant_id,status,issued_to,revision,recorded_at`。
 - 无row=UNREGISTERED/revision0/issued_to空串/recorded_at null，不能把旧台账全部当可用。有row revision1..MAX_SAFE、时间非null，status仅AVAILABLE/ISSUED/SCRAPPED。ISSUED的issued_to为非空普通文字；其它状态必须空串；操作者不冒领用人。
 - GET `/api/management/sim-card-inventory/{card_uuid}` 无query/body；GET collection `.../sim-card-inventory?page&size&status` 只分页已登记row，status可选AVAILABLE/ISSUED/SCRAPPED，按card_id ASC；不为UNREGISTERED合成全卡rows。StatePage精确items/total/page/size/pages。
-- POST `/{id}/receive`、`/recover`、`/scrap`、`/correct` 各精确`expected_inventory_revision,reason,actor_password`三键；`/issue`另加`issued_to`第四键；无query。独立namespace依次`sim-inventory-receive/recover/scrap/correct/issue`，成功返回精确State，revision=expected+1，必须有idempotency header。
+- POST `/{id}/receive`、`/recover`、`/scrap`、`/correct` 字段见 [SimInventoryInputs](../backend/src/main/java/com/fireplatform/siminventory/SimInventoryInputs.java)；`/issue` 另需 `issued_to`；无query。独立namespace依次`sim-inventory-receive/recover/scrap/correct/issue`，成功返回精确State，revision=expected+1，必须有idempotency header。
 - 非SCRAPPED（含UNREGISTERED）可直接人工receive→AVAILABLE、issue→ISSUED、recover→AVAILABLE、scrap→SCRAPPED；不擅加必须先补入库/先解绑等物理流程门。同目标状态仍是本次人工登记并+1留依据，不叫noop；issue可再次登记新的文字去向。
 - SCRAPPED仅可再次scrap登记或**correct→AVAILABLE**；其它操作409明确提示需显式更正。correct只接受当前SCRAPPED，reason须Java边缘trim后非空且保完整原文，明确不是物理回收；不可悄用receive/recover擦掉报废。所有旧报废及更正记录不可变。
 - issued_to≤1000 UTF16，Java边缘trim后非空，普通文本可内部CR/LF/Tab，拒NUL/其它ISO控制/坏UTF16；输出规范trim后值。不调用人员/单位/设备目录，不转所属单位。
@@ -44,7 +44,7 @@ N03另片按已确认显式时区/提前重复次数收件范围配置且初始�
 
 两个域局部strictJSON拒重复/未知/漏键、null/coercion、raw -0、decimal/exponent/string revision、尾JSON、错误Content-Type及写query，不改旧Jackson全局。expected revision仅词法JSON安全非负整数；数据库现存revision不可能/超界、UUID/time/枚举/UTF16/nullable组合损坏或重放坏DTO均safe503，不伪200/空0。MAX_SAFE exhausted拒写且全事务不变。
 
-reason≤1000 UTF16，保完整原文（沿N01reason词法语义），允许内部CR/LF/Tab，拒NUL/其它ISO控制/坏UTF16；除correct必须有依据，其它可空。密码沿统一安全规则，仅私有请求体，不能日志/错误/审计/argv泄漏；自由文本普通转义显示，不解析HTML/URL/凭据字段，不把任意用户备注当已认证无秘密。
+reason≤1000 UTF16，保完整原文（沿N01reason词法语义），允许内部CR/LF/Tab，拒NUL/其它ISO控制/坏UTF16；除correct必须有依据，其它可空。自由文本普通转义显示，不解析HTML/URL/凭据字段，不把任意用户备注当已认证无秘密。
 
 只读实际RO/RR同快照，成功全54表零写；原DENIED审计单列，history/pageSize配置损坏必须503，不借旧数据/默认值补空。显式size也验证集中page-size元数据，页长/页数资源限制沿既有集中技术政策，不新增无消费者业务设置。Current读取不分配时钟/写空row；纯COUNT/分页/最小资源存在投影，不查询或暴露用户目录。
 
@@ -52,9 +52,9 @@ HTTP成功只精确200/对应DTO；不存在或跨单位资源404，未获单位
 
 ## 6. UI和owner生命周期
 
-内置入口在管理设备详情内，仅device:read+sim-embedded:read；库存入口在管理SIM台账选卡面板及独立已登记库存页，仅sim-cards:read+sim-inventory:read。全部独立lazy新模块、默认0新GET、不暗授客户/只写角色读权。页面显式读取；写按钮另独立write与密码/CAS确认，旧metadata/association及新inventory共busy/unknown写互斥，不用关闭重开洗旧gate，禁止任一表单异步结果覆盖其它owner。
+内置入口在管理设备详情内，仅device:read+sim-embedded:read；库存入口在管理SIM台账选卡面板及独立已登记库存页，仅sim-cards:read+sim-inventory:read。全部独立lazy新模块、默认0新GET、不暗授客户/只写角色读权。页面显式读取；写按钮另独立write与CAS确认，旧metadata/association及新inventory共busy/unknown写互斥，不用关闭重开洗旧gate，禁止任一表单异步结果覆盖其它owner。
 
-普通内面板close/cancel以及同页**外设备详情Sheet关闭再开同设备**仅是展示关闭，不解除unknown/409门或换原canonical/key；须在条件挂载DeviceDetail之上的页级宿主保留最小意图/门，关闭立即清密码、取消展示请求并拒其迟到结果。允许最窄设备页/工作台owner桥接及type-only props，不为此把大新feature塞进eager入口。选择另一设备/卡才是对象owner变更；当前单位/账号权限/会话变更、离整页/自助改密真正页owner unmount必须销毁全部敏感数据/密码/草稿/intent，不用模块全局Map跨页/账号保存。body/decoder/reject/finally均核完整owner/op，即使内面板未挂载也由父级fresh context使旧owner失效。完整当前401才清session；当前403/404为本feature范围未确认，清并gate但不logout，旧owner401/403不能碰新owner。409仅显式严格当前读取可建立新意图资格，历史不当CAS；unknown仅原canonical+key重试，GET/close/cancel不解除未知。两写控busy防双提交；UI不得说保存回执是“现在”的数据。
+普通内面板close/cancel以及同页**外设备详情Sheet关闭再开同设备**仅是展示关闭，不解除unknown/409门或换原canonical/key；须在条件挂载DeviceDetail之上的页级宿主保留最小意图/门，关闭立即取消展示请求并拒其迟到结果。允许最窄设备页/工作台owner桥接及type-only props，不为此把大新feature塞进eager入口。选择另一设备/卡才是对象owner变更；当前单位/账号权限/会话变更、离整页/自助改密真正页owner unmount必须销毁全部敏感数据/密码/草稿/intent，不用模块全局Map跨页/账号保存。body/decoder/reject/finally均核完整owner/op，即使内面板未挂载也由父级fresh context使旧owner失效。完整当前401才清session；当前403/404为本feature范围未确认，清并gate但不logout，旧owner401/403不能碰新owner。409仅显式严格当前读取可建立新意图资格，历史不当CAS；unknown仅原canonical+key重试，GET/close/cancel不解除未知。两写控busy防双提交；UI不得说保存回执是“现在”的数据。
 
 ## 7. 写scope和真实出口
 

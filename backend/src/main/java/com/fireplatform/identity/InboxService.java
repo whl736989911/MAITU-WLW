@@ -11,31 +11,38 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class InboxService {
     public record Message(String id,String kind,String title,String body,String status,OffsetDateTime createdAt,OffsetDateTime readAt,OffsetDateTime handledAt,long revision) { }
-    public record Session(OffsetDateTime createdAt,OffsetDateTime expiresAt,boolean current) { }
-    public record Profile(String id,String username,String name,String userType,String tenantId) { }
+    public record Session(OffsetDateTime createdAt,OffsetDateTime expiresAt,boolean current,String audience,String clientKind) { }
+    public record Scope(String unit,String mode) {}
+    public record Profile(String id,String username,String name,String userType,String tenantId,String phone,
+                          List<String> roles,List<Scope> scopes) { }
 
     private final JdbcTemplate jdbc; private final java.time.Clock clock; private final ExecutionAuthorization auth; private final TenantFence tenants;
     public InboxService(JdbcTemplate jdbc,java.time.Clock clock,ExecutionAuthorization auth,TenantFence tenants) { this.jdbc=jdbc; this.clock=clock; this.auth=auth; this.tenants=tenants; }
 
+    @Transactional(readOnly=true)
     public Profile profile(AuthService.Identity identity) {
         var u=identity.user();
-        return new Profile(u.id(),u.username(),u.name(),u.userType(),u.tenantId());
-    }
-
-    @Transactional public Profile rename(AuthService.Identity identity,String name) {
-        if(name==null || name.trim().isEmpty() || name.trim().length()>200) throw ApiError.bad("姓名必须为1..200字");
-        jdbc.update("UPDATE app_users SET display_name=? WHERE id=?",name.trim(),identity.user().id());
-        String stored=jdbc.queryForObject("SELECT display_name FROM app_users WHERE id=?",String.class,identity.user().id());
-        var u=identity.user();
-        return new Profile(u.id(),u.username(),stored,u.userType(),u.tenantId());
+        var phone=jdbc.queryForList("SELECT phone FROM identity_user_metadata WHERE user_id=?",String.class,u.id());
+        boolean lookup="PLATFORM".equals(u.userType()) && !"management".equals(identity.audience());
+        var roles=lookup
+            ? jdbc.queryForList("SELECT role_code FROM lookup_roles WHERE user_id=? AND audience=?",String.class,u.id(),identity.audience())
+            : jdbc.queryForList("SELECT r.name FROM access_user_roles a JOIN access_roles r ON r.id=a.role_id "
+                +"WHERE a.user_id=? AND r.enabled=TRUE AND r.deleted=FALSE ORDER BY r.name",String.class,u.id());
+        var scopes=lookup
+            ? jdbc.query("SELECT DISTINCT t.name,g.kind FROM lookup_grants g JOIN tenants t ON t.id=g.tenant_id "
+                +"WHERE g.user_id=? AND g.audience=? AND t.enabled=TRUE ORDER BY t.name,g.kind",
+                (rs,n)->new Scope(rs.getString(1),rs.getString(2)),u.id(),identity.audience())
+            : jdbc.query("SELECT t.name,s.mode FROM tenants t LEFT JOIN user_device_scopes s ON s.tenant_id=t.id AND s.user_id=? "
+                +"WHERE t.enabled=TRUE AND "+("CUSTOMER".equals(u.userType()) ? "t.id=?" :
+                "EXISTS (SELECT 1 FROM user_tenant_grants g WHERE g.tenant_id=t.id AND g.user_id=?)")+" ORDER BY t.name,t.id",
+                (rs,n)->new Scope(rs.getString(1),rs.getString(2)),u.id(),"CUSTOMER".equals(u.userType()) ? u.tenantId() : u.id());
+        return new Profile(u.id(),u.username(),u.name(),u.userType(),u.tenantId(),phone.isEmpty()?null:phone.getFirst(),roles,scopes);
     }
 
     public List<Session> sessions(AuthService.Identity identity) {
-        return jdbc.query("SELECT created_at,expires_at,token_hash FROM sessions WHERE user_id=? AND revoked=FALSE AND expires_at>? ORDER BY expires_at DESC",(rs,n)->new Session(rs.getObject(1,OffsetDateTime.class),rs.getObject(2,OffsetDateTime.class),rs.getString(3).equals(identity.tokenHash())),identity.user().id(),OffsetDateTime.now(clock));
-    }
-
-    @Transactional public int revokeOtherSessions(AuthService.Identity identity) {
-        return jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id=? AND revoked=FALSE AND token_hash<>?",identity.user().id(),identity.tokenHash());
+        return jdbc.query("SELECT created_at,expires_at,token_hash,audience,client_kind FROM sessions WHERE user_id=? AND revoked=FALSE AND expires_at>? ORDER BY expires_at DESC",
+            (rs,n)->new Session(rs.getObject(1,OffsetDateTime.class),rs.getObject(2,OffsetDateTime.class),
+                rs.getString(3).equals(identity.tokenHash()),rs.getString(4),rs.getString(5)),identity.user().id(),OffsetDateTime.now(clock));
     }
 
     public Page<Message> messages(AuthService.Identity identity,int page,Integer requestedSize,String status) {

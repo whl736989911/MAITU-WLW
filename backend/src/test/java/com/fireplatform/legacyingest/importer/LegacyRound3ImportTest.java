@@ -35,6 +35,9 @@ class LegacyRound3ImportTest {
     @BeforeEach void clearImportedRows() {
         jdbc.update("DELETE FROM user_tenant_grants WHERE tenant_id LIKE 'LEGACY-%'");
         jdbc.update("DELETE FROM user_device_scopes WHERE tenant_id LIKE 'LEGACY-%'");
+        jdbc.update("DELETE FROM device_assignments WHERE tenant_id LIKE 'LEGACY-%'");
+        jdbc.update("DELETE FROM installation_point_revisions WHERE point_id IN (SELECT id FROM installation_points WHERE tenant_id LIKE 'LEGACY-%')");
+        jdbc.update("DELETE FROM installation_points WHERE tenant_id LIKE 'LEGACY-%'");
         jdbc.update("DELETE FROM device_aliases WHERE device_id LIKE 'LEGACY-TSF-%'");
         jdbc.update("DELETE FROM devices WHERE id LIKE 'LEGACY-TSF-%'");
         jdbc.update("DELETE FROM product_version_attributes WHERE product_version_id IN (SELECT id FROM product_versions WHERE legacy_product_id IS NOT NULL)");

@@ -26,6 +26,7 @@ public class LegacyRealtimeDeviceService {
     private static final String AEP_ASSOCIATE = "legacy-aep-device-associate";
     private record Profile(String id,String productId,String name,String model,long version,String legacyProductId) { }
     private static final String PROFILES = " FROM product_versions v JOIN products p ON p.id=v.product_id WHERE v.schema_format='LEGACY_ATTR_JS_V1' AND v.legacy_product_id IS NOT NULL AND p.state='ACTIVE'";
+    private static final String PROFILE_NAME = "COALESCE(v.legacy_product_name,p.name)";
     private final JdbcTemplate jdbc;
     private final ManagementGuard guard;
     private final CoordinationFence coordination;
@@ -47,26 +48,37 @@ public class LegacyRealtimeDeviceService {
         String term=keyword==null?"":keyword;
         if(term.length()>Limits.MAX_KEYWORD_LENGTH)throw ApiError.bad("搜索关键字过长");
         String like="%"+term.toLowerCase(Locale.ROOT).replace("!","!!").replace("%","!%").replace("_","!_")+"%";
-        String where=PROFILES+" AND (LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(p.manufacturer) LIKE ? ESCAPE '!' OR LOWER(p.model) LIKE ? ESCAPE '!' OR LOWER(v.legacy_product_id) LIKE ? ESCAPE '!')";
+        String where=PROFILES+" AND (LOWER("+PROFILE_NAME+") LIKE ? ESCAPE '!' OR LOWER(p.manufacturer) LIKE ? ESCAPE '!' OR LOWER(p.model) LIKE ? ESCAPE '!' OR LOWER(v.legacy_product_id) LIKE ? ESCAPE '!')";
         long total=jdbc.queryForObject("SELECT COUNT(*)"+where,Long.class,like,like,like,like);
-        var items=jdbc.query("SELECT v.id,p.name,p.manufacturer,p.model,v.legacy_product_id,EXISTS(SELECT 1 FROM legacy_product_decoders c WHERE c.legacy_product_id=v.legacy_product_id) AS decoder_ready"+where+" ORDER BY p.name,p.model,v.legacy_product_id,v.id LIMIT ? OFFSET ?",
+        var items=jdbc.query("SELECT v.id,"+PROFILE_NAME+",p.manufacturer,p.model,v.legacy_product_id,EXISTS(SELECT 1 FROM legacy_product_decoders c WHERE c.legacy_product_id=v.legacy_product_id) AS decoder_ready"+where+" ORDER BY "+PROFILE_NAME+",p.model,v.legacy_product_id,v.id LIMIT ? OFFSET ?",
             (row,n)->new LegacyProfile(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getString(5),row.getBoolean(6)),like,like,like,like,pagination.size(),pagination.offset());
         return new Page<>(items,total,pagination.page(),pagination.size());
     }
 
     List<WorkbookModel> workbookModels() {
-        return jdbc.query("SELECT v.id,p.name,p.manufacturer,p.model,v.legacy_product_id,v.version_number"+PROFILES,
+        return jdbc.query("SELECT v.id,"+PROFILE_NAME+",p.manufacturer,p.model,v.legacy_product_id,v.version_number"+PROFILES,
             (row,n)->new WorkbookModel(row.getString(1),row.getString(2)+" · "+row.getString(3)+" / "+row.getString(4)
                 +"（产品 "+row.getString(5)+"，解析版本 "+row.getLong(6)+"）"));
     }
     record WorkbookModel(String id,String label) { }
 
-    String terminalProfile(String exactProductName,String selectedProfile) {
-        var candidates=jdbc.queryForList("SELECT v.id"+PROFILES+" AND p.name=? ORDER BY v.id",String.class,exactProductName);
-        if(candidates.size()==1)return candidates.getFirst();
-        if(candidates.isEmpty())throw ApiError.bad("未精确匹配本地型号；请填写旧产品全名或先维护解析定义");
-        if(selectedProfile!=null&&candidates.contains(selectedProfile))return selectedProfile;
-        throw ApiError.bad("同名产品对应多个解析定义，请核对协议后选择上方的共用型号");
+    private record TerminalCandidate(String id, boolean mapped, boolean matchesPlatform) { }
+
+    String terminalProfile(String exactProductName,String platform,String selectedProfile) {
+        var candidates=jdbc.query("""
+            SELECT v.id,
+                EXISTS(SELECT 1 FROM legacy_excel_product_platforms x WHERE x.product_version_id=v.id),
+                EXISTS(SELECT 1 FROM legacy_excel_product_platforms x WHERE x.product_version_id=v.id AND x.platform_name=?)
+            """+PROFILES+" AND "+PROFILE_NAME+"=? ORDER BY v.id",
+            (row,n)->new TerminalCandidate(row.getString(1),row.getBoolean(2),row.getBoolean(3)),platform,exactProductName);
+        if(candidates.isEmpty()) throw ApiError.bad("未精确匹配本地型号；请填写旧产品全名或先维护解析定义");
+        if(!platform.isEmpty()&&candidates.stream().anyMatch(TerminalCandidate::mapped)) {
+            candidates=candidates.stream().filter(TerminalCandidate::matchesPlatform).toList();
+            if(candidates.isEmpty()) throw ApiError.bad("产品与本行平台不匹配，请核对旧模板「平台」列");
+        }
+        if(candidates.size()==1) return candidates.getFirst().id();
+        if(selectedProfile!=null&&candidates.stream().anyMatch(candidate->candidate.id().equals(selectedProfile))) return selectedProfile;
+        throw ApiError.bad("同名产品对应多个解析定义，请填写本行「平台」列；无平台映射时可核对后选择共用型号");
     }
 
     void requireNewTerminalIdentity(String identifier) {
@@ -84,7 +96,7 @@ public class LegacyRealtimeDeviceService {
     public String register(AuthService.Identity actor,String tenant,String key,VendorDeviceInputs.Register input,String requestId) {
         coordination.lock();
         guard.begin(actor,"device:write",tenant,"management");
-        return registerCurrent(actor,tenant,key,input,requestId);
+        return registerCurrent(actor,tenant,key,input,requestId,null);
     }
 
     /** Internal batch entry: the surrounding transaction has already authorized the current operator session. */
@@ -92,22 +104,41 @@ public class LegacyRealtimeDeviceService {
     public String registerAuthorized(AuthService.Identity actor,String tenant,String key,VendorDeviceInputs.Register input,String requestId) {
         coordination.lock();
         guard.requireCurrent(actor,"device:write",tenant,"management");
-        return registerCurrent(actor,tenant,key,input,requestId);
+        return registerCurrent(actor,tenant,key,input,requestId,null);
     }
 
-    private String registerCurrent(AuthService.Identity actor,String tenant,String key,VendorDeviceInputs.Register input,String requestId) {
-        scopes.requireAll(actor.user().id(),tenant);
+    String registerCurrent(AuthService.Identity actor,String tenant,String key,VendorDeviceInputs.Register input,String requestId,DeviceQueryService.DeviceRow replaced) {
+        if(replaced==null) scopes.requireAll(actor.user().id(),tenant);
+        else scopes.requirePlace(actor.user().id(),tenant,input.placeId());
         idem.validateKey(key);
         if(!"LEGACY_REALTIME".equals(input.source()))throw ApiError.bad("旧实时接口登记来源不一致");
         if(input.legacyProfileId()==null || input.legacyProfileId().isBlank())throw ApiError.bad("请选择本地设备型号/协议定义，无需旧平台设备记录或通用物模型发布版本");
         String address=input.address()==null?"":input.address().trim();
+        String requestedPoint=input.pointId()==null?"":input.pointId().trim();
+        Long pointRevision=input.pointRevision();
+        boolean confirmAdd=Boolean.TRUE.equals(input.confirmAdd());
         String upstream=input.upstreamDeviceId()==null?input.serial():input.upstreamDeviceId();
-        String hash=idem.fingerprint(List.of(tenant,input.source(),input.name(),input.serial(),input.placeId(),address,input.legacyProfileId(),upstream));
+        // Requests without a selected point must keep the pre-point fingerprint for existing idempotency keys.
+        String hash=requestedPoint.isEmpty()
+            ? idem.fingerprint(List.of(tenant,input.source(),input.name(),input.serial(),input.placeId(),address,input.legacyProfileId(),upstream))
+            : idem.fingerprint(List.of(tenant,input.source(),input.name(),input.serial(),input.placeId(),address,input.legacyProfileId(),upstream,
+                requestedPoint,String.valueOf(pointRevision),confirmAdd));
         var replay=idem.replay(actor.user().id(),"legacy-realtime-device-register",key,hash,Created.class);
         if(replay!=null)return replay.id();
         var places=jdbc.queryForList("SELECT name FROM places WHERE tenant_id=? AND id=? AND archived_at IS NULL",String.class,tenant,input.placeId());
         if(places.isEmpty())throw ApiError.bad("安装位置不存在、不属于当前单位或已归档");
-        var profiles=jdbc.query("SELECT v.id,v.product_id,p.name,p.model,v.version_number,v.legacy_product_id"+PROFILES+" AND v.id=?",
+        String placeId=input.placeId();
+        InstallationHistory.Point selectedPoint=null;
+        if(!requestedPoint.isEmpty()) {
+            selectedPoint=InstallationHistory.point(jdbc,tenant,requestedPoint,false);
+            if(selectedPoint.retiredAt()!=null)throw ApiError.missing();
+            if(!selectedPoint.placeId().equals(placeId))throw ApiError.bad("所选安装点不属于目标位置");
+            scopes.requirePlace(actor.user().id(),tenant,selectedPoint.placeId());
+            if(!address.isEmpty()&&!address.equals(selectedPoint.address()))throw ApiError.bad("所选安装点的安装地址与填写内容不一致");
+            placeId=selectedPoint.placeId();
+            address=selectedPoint.address();
+        }
+        var profiles=jdbc.query("SELECT v.id,v.product_id,"+PROFILE_NAME+",p.model,v.version_number,v.legacy_product_id"+PROFILES+" AND v.id=?",
             (row,n)->new Profile(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getLong(5),row.getString(6)),input.legacyProfileId());
         if(profiles.isEmpty())throw ApiError.bad("所选设备型号/协议定义不存在或已停用，不能用无解析定义的普通物模型草稿代替");
         boolean previouslyOwned=requireUnclaimed(input.serial());
@@ -117,11 +148,18 @@ public class LegacyRealtimeDeviceService {
         OffsetDateTime now=OffsetDateTime.now(clock);
         // First registration accepts untimed native reports; re-registration must isolate the former lifecycle.
         jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,ownership_from) VALUES (?,?,?,?,?,?,?,'UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?)",
-            id,tenant,input.name().trim(),input.serial(),profile.model(),address,input.placeId(),profile.productId(),profile.id(),profile.name(),profile.version(),previouslyOwned?now:null);
+            id,tenant,input.name().trim(),input.serial(),profile.model(),address,placeId,profile.productId(),profile.id(),profile.name(),profile.version(),previouslyOwned?now:null);
         String previousSerialOwner=alias(tenant,id,"EUI",input.serial(),now);
+        if(replaced==null) {
+            if(selectedPoint==null) InstallationHistory.register(jdbc,tenant,id,actor.user().id(),now);
+            else InstallationHistory.attach(jdbc,tenant,id,actor.user().id(),now,selectedPoint.id(),pointRevision,confirmAdd);
+            FieldMaintenance.added(jdbc,actor.user().id(),tenant,id);
+        } else {
+            jdbc.update("UPDATE devices SET system_type=?,device_category=? WHERE tenant_id=? AND id=?",replaced.systemType(),replaced.deviceCategory(),tenant,id);
+        }
         String previousUpstreamOwner=!upstream.equals(input.serial())?alias(tenant,id,"VENDOR_ID",upstream,now):null;
         jdbc.update("INSERT INTO device_place_history(id,device_id,tenant_id,action,to_place_id,to_place_name,revision_after,actor_id,occurred_at) VALUES (?,?,?,'REGISTER',?,?,0,?,?)",
-            UUID.randomUUID().toString(),id,tenant,input.placeId(),places.getFirst(),actor.user().id(),now);
+            UUID.randomUUID().toString(),id,tenant,placeId,places.getFirst(),actor.user().id(),now);
         jdbc.update("INSERT INTO device_version_history(id,device_id,tenant_id,from_version_id,to_version_id,reason,actor_id,occurred_at) VALUES (?,?,?,NULL,?,'REGISTER',?,?)",
             UUID.randomUUID().toString(),id,tenant,profile.id(),actor.user().id(),now);
         audit.recordReason(actor.user().id(),tenant,"LEGACY_REALTIME_DEVICE_REGISTER",id,"SUCCESS",requestId,

@@ -63,7 +63,6 @@ public class NotificationDeliveryReceiptCommands {
         if(row==null) throw ApiError.missing();
         if(!"SMS".equals(row.channel())&&!"VOICE".equals(row.channel()))
             throw ApiError.conflict("WECHAT_CALLBACK_ONLY","公众号模板送达只能由微信服务器完成事件证明，不支持主动查询");
-        if(!deviceScope.contains(actor.user().id(),tenant,row.deviceId())) throw ApiError.missing();
         String hash=idem.fingerprint(Arrays.asList(tenant,attemptId,input.expectedRevision(),reason));
         var replay=idem.replay(actor.user().id(),operation(),key,hash,ReconcileResult.class);
         if(replay!=null) return new Prepared(replay,null);
@@ -123,7 +122,11 @@ public class NotificationDeliveryReceiptCommands {
         guard.requireCurrent(actor,PERMISSION,plan.row().tenantId(),"management");
         Row row=lock(plan.row().id(),plan.row().tenantId());
         if(row==null) throw ApiError.missing();
-        if(!deviceScope.contains(actor.user().id(),row.tenantId(),row.deviceId())) throw ApiError.missing();
+        var access=EventHistorySql.access(deviceScope,actor.user().id(),"a.tenant_id","a.device_id","a.place_id","a.location_kind",false);
+        var args=new ArrayList<Object>();
+        args.add(row.id()); args.add(row.tenantId()); args.addAll(access.bindings());
+        if(jdbc.queryForList("SELECT 1 FROM notification_provider_attempts a WHERE a.id=? AND a.tenant_id=?"+access.and(),args.toArray()).isEmpty())
+            throw ApiError.missing();
         if(!sameSnapshot(plan.row(),row)) throw ApiError.conflict("RECEIPT_SNAPSHOT_CHANGED","发送尝试凭据已变化，请刷新后重试");
         if(revision(row.id())!=plan.expectedRevision()) throw ApiError.conflict("REVISION_CONFLICT","回执状态已变化，请刷新后重试");
         var result=record(row,payload,"MANUAL",actor.user().id(),networkQueried(payload));

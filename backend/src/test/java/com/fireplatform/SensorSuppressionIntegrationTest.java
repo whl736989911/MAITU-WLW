@@ -64,11 +64,17 @@ class SensorSuppressionIntegrationTest {
     Map<String,Object> edit(long revision,OffsetDateTime start,OffsetDateTime end,String reason){return Map.of("expected_revision",revision,"starts_at",start,"ends_at",end,"reason",reason);}
 
 
+    private void assertReplay(JsonNode replay,JsonNode original)throws Exception{
+        // Jackson reads stored offsets in UTC. Compare the complete response at instant precision.
+        assertThat(json.treeToValue(replay,SuppressionCommands.Suppression.class))
+            .isEqualTo(json.treeToValue(original,SuppressionCommands.Suppression.class));
+    }
+
     @Test void lifecycleCasReplaySnapshotsAndDeletionPreserveHistory()throws Exception{
         JsonNode channel=register("lifecycle","Original sensor name"); String channelId=channel.get("id").asText();
         Map<String,Object> createBody=sensor(true,List.of(channelId),FUTURE);
         JsonNode created=createSensor(createBody,"create-lifecycle"); String id=created.get("id").asText();
-        assertThat(createSensor(createBody,"create-lifecycle")).isEqualTo(created);
+        assertReplay(createSensor(createBody,"create-lifecycle"),created);
         JsonNode target=body(call(GET,SUPPRESSIONS+"/"+id+"/targets","tenant-a",null,null).andExpect(status().isOk())).get(0);
         assertThat(target.get("channel_name").asText()).isEqualTo("Original sensor name");
         jdbc.update("UPDATE device_channels SET name='Renamed sensor' WHERE id=?",channelId);
@@ -77,19 +83,19 @@ class SensorSuppressionIntegrationTest {
         var editedStarts=OffsetDateTime.now().minusDays(2);
         JsonNode edited=body(call(PUT,SUPPRESSIONS+"/"+id,"tenant-a","edit-once",edit(created.get("revision").asLong(),editedStarts,FUTURE,"调整起始时间")).andExpect(status().isOk()));
         assertThat(edited.get("revision").asLong()).isEqualTo(1);
-        assertThat(body(call(PUT,SUPPRESSIONS+"/"+id,"tenant-a","edit-once",edit(0,editedStarts,FUTURE,"调整起始时间")).andExpect(status().isOk()))).isEqualTo(edited);
+        assertReplay(body(call(PUT,SUPPRESSIONS+"/"+id,"tenant-a","edit-once",edit(0,editedStarts,FUTURE,"调整起始时间")).andExpect(status().isOk())),edited);
         call(PUT,SUPPRESSIONS+"/"+id,"tenant-a","stale-edit",edit(0,OffsetDateTime.now().minusDays(2),FUTURE,"过期修改")).andExpect(status().isConflict());
         var disableInput=Map.<String,Object>of("expected_revision",1,"enabled",false,"reason","暂时停用");
         JsonNode disabled=body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","disable-once",disableInput).andExpect(status().isOk()));
-        assertThat(body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","disable-once",disableInput).andExpect(status().isOk()))).isEqualTo(disabled);
+        assertReplay(body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","disable-once",disableInput).andExpect(status().isOk())),disabled);
         assertThat(disabled.get("enabled").asBoolean()).isFalse(); assertThat(disabled.get("revision").asLong()).isEqualTo(2);
         var enableInput=Map.<String,Object>of("expected_revision",2,"enabled",true,"reason","重新启用");
         JsonNode enabled=body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","enable-once",enableInput).andExpect(status().isOk()));
-        assertThat(body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","enable-once",enableInput).andExpect(status().isOk()))).isEqualTo(enabled);
+        assertReplay(body(call(POST,SUPPRESSIONS+"/"+id+"/enabled","tenant-a","enable-once",enableInput).andExpect(status().isOk())),enabled);
         assertThat(enabled.get("enabled").asBoolean()).isTrue(); assertThat(enabled.get("revision").asLong()).isEqualTo(3);
         var cancelInput=mutation(3,"维护完成");
         JsonNode cancelled=body(call(POST,SUPPRESSIONS+"/"+id+"/cancel","tenant-a","cancel-once",cancelInput).andExpect(status().isOk()));
-        assertThat(body(call(POST,SUPPRESSIONS+"/"+id+"/cancel","tenant-a","cancel-once",cancelInput).andExpect(status().isOk()))).isEqualTo(cancelled);
+        assertReplay(body(call(POST,SUPPRESSIONS+"/"+id+"/cancel","tenant-a","cancel-once",cancelInput).andExpect(status().isOk())),cancelled);
         assertThat(cancelled.get("status").asText()).isEqualTo("CANCELLED"); assertThat(cancelled.get("effective_state").asText()).isEqualTo("CANCELLED");
         call(POST,SUPPRESSIONS+"/"+id+"/cancel","tenant-a","cancel-stale",mutation(3,"再次取消")).andExpect(status().isConflict());
         List<JsonNode> events=body(call(GET,SUPPRESSIONS+"/"+id+"/history","tenant-a",null,null).andExpect(status().isOk())).findParents("action");
@@ -100,7 +106,7 @@ class SensorSuppressionIntegrationTest {
         jdbc.update("UPDATE device_suppressions SET starts_at=?,ends_at=? WHERE id=?",OffsetDateTime.parse("2020-01-01T00:00:00Z"),OffsetDateTime.parse("2020-01-02T00:00:00Z"),expiredId);
         var deleteInput=mutation(expired.get("revision").asLong(),"到期清理");
         JsonNode deleted=body(call(DELETE,SUPPRESSIONS+"/"+expiredId,"tenant-a","delete-expired",deleteInput).andExpect(status().isOk()));
-        assertThat(body(call(DELETE,SUPPRESSIONS+"/"+expiredId,"tenant-a","delete-expired",deleteInput).andExpect(status().isOk()))).isEqualTo(deleted);
+        assertReplay(body(call(DELETE,SUPPRESSIONS+"/"+expiredId,"tenant-a","delete-expired",deleteInput).andExpect(status().isOk())),deleted);
         assertThat(deleted.get("deleted").asBoolean()).isTrue(); assertThat(deleted.get("effective_state").asText()).isEqualTo("DELETED");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM suppression_changes WHERE suppression_id=? AND action='SUPPRESSION_DELETED'",Long.class,expiredId)).isEqualTo(1L);
     }

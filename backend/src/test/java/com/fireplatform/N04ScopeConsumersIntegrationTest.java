@@ -23,9 +23,9 @@ class N04ScopeConsumersIntegrationTest {
         jdbc.execute("CREATE TABLE user_device_scope_devices(user_id VARCHAR NOT NULL,tenant_id VARCHAR NOT NULL,device_id VARCHAR NOT NULL,PRIMARY KEY(user_id,tenant_id,device_id))");
         jdbc.execute("CREATE TABLE user_device_scope_places(user_id VARCHAR NOT NULL,tenant_id VARCHAR NOT NULL,place_id VARCHAR NOT NULL,PRIMARY KEY(user_id,tenant_id,place_id))");
         jdbc.execute("CREATE TABLE places(id VARCHAR NOT NULL,tenant_id VARCHAR NOT NULL,name VARCHAR NOT NULL,parent_place_id VARCHAR,revision BIGINT NOT NULL,PRIMARY KEY(id,tenant_id))");
-        jdbc.execute("CREATE TABLE devices(id VARCHAR,tenant_id VARCHAR,name VARCHAR,place_id VARCHAR)");
+        jdbc.execute("CREATE TABLE devices(id VARCHAR,tenant_id VARCHAR,name VARCHAR,place_id VARCHAR,assignment_kind VARCHAR DEFAULT 'POINT')");
         jdbc.execute("CREATE TABLE alarms(id VARCHAR,tenant_id VARCHAR,device_id VARCHAR)");
-        jdbc.execute("CREATE TABLE raw_messages(id VARCHAR,tenant_id VARCHAR,device_id VARCHAR,source_id VARCHAR,source_name VARCHAR,source_message_id VARCHAR,vendor_device_id VARCHAR,device_name VARCHAR,binding_id VARCHAR,product_version_id VARCHAR,received_at TIMESTAMP WITH TIME ZONE,reported_at_utf8 BINARY,payload_bytes BIGINT,payload_sha256 VARCHAR,binding_state VARCHAR,duplicate_count BIGINT,revision BIGINT,latest_preview_id VARCHAR,parse_status VARCHAR,business_status VARCHAR,application_state VARCHAR,applied_at TIMESTAMP WITH TIME ZONE,apply_error VARCHAR,capture_provenance VARCHAR,occurred_at TIMESTAMP WITH TIME ZONE,occurred_at_raw VARCHAR)");
+        jdbc.execute("CREATE TABLE raw_messages(id VARCHAR,tenant_id VARCHAR,device_id VARCHAR,source_id VARCHAR,source_name VARCHAR,source_message_id VARCHAR,vendor_device_id VARCHAR,device_name VARCHAR,binding_id VARCHAR,product_version_id VARCHAR,received_at TIMESTAMP WITH TIME ZONE,reported_at_utf8 BINARY,payload_utf8 BYTEA,payload_bytes BIGINT,payload_sha256 VARCHAR,binding_state VARCHAR,duplicate_count BIGINT,revision BIGINT,latest_preview_id VARCHAR,parse_status VARCHAR,business_status VARCHAR,application_state VARCHAR,applied_at TIMESTAMP WITH TIME ZONE,apply_error VARCHAR,capture_provenance VARCHAR,occurred_at TIMESTAMP WITH TIME ZONE,occurred_at_raw VARCHAR)");
         jdbc.execute("CREATE TABLE device_groups(id VARCHAR,tenant_id VARCHAR)");
         jdbc.execute("CREATE TABLE notifications(id VARCHAR,tenant_id VARCHAR,device_id VARCHAR)");
         jdbc.execute("CREATE TABLE device_group_members(group_id VARCHAR,tenant_id VARCHAR,device_id VARCHAR)");
@@ -99,11 +99,14 @@ class N04ScopeConsumersIntegrationTest {
     }
 
     @Test void messageQueriesEnforceBoundUnboundAndEmptyVisiblePageResults() {
-        var restrictedPage = messageQueries.messages("set-actor", "tenant-a", com.fireplatform.shared.ScopeFilter.Selection.all(), 1, 25, "", null);
+        var selection=com.fireplatform.shared.ScopeFilter.Selection.all();
+        var restrictedPage = messageQueries.messages("set-actor", "tenant-a", selection, 1, 25, "", null, null);
+        assertThat(messageQueries.messages("set-actor","tenant-a",selection,1,25,"",null,"d1").total()).isOne();
+        assertThat(messageQueries.messages("set-actor","tenant-a",selection,1,25,"",null,"d2").total()).isZero();
         assertThat(restrictedPage.total()).isEqualTo(1);
         assertThat(restrictedPage.items()).extracting(com.fireplatform.ingestion.IngestionModels.RawSummary::id).containsExactly("m1");
-        assertThat(messageQueries.messages("set-actor", "tenant-a", com.fireplatform.shared.ScopeFilter.Selection.all(), 1, 25, "two", null).total()).isZero();
-        var allPage = messageQueries.messages("all-actor", "tenant-b", com.fireplatform.shared.ScopeFilter.Selection.all(), 1, 25, "", null);
+        assertThat(messageQueries.messages("set-actor", "tenant-a", selection, 1, 25, "two", null, null).total()).isZero();
+        var allPage = messageQueries.messages("all-actor", "tenant-b", selection, 1, 25, "", null, null);
         assertThat(allPage.total()).isEqualTo(1);
         assertThat(allPage.items()).extracting(com.fireplatform.ingestion.IngestionModels.RawSummary::id).containsExactly("b-unbound");
     }

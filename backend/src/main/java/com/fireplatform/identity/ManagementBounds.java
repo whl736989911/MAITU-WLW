@@ -30,12 +30,42 @@ public class ManagementBounds {
         if (!actorPermissions.containsAll(auth.permissions(target.id())))
             throw new ApiError(403, "TARGET_MANAGEMENT_FORBIDDEN", "目标当前权限超出操作者管理范围");
         if (target.userType().equals("PLATFORM")) {
+            checkTerminals(actor, target.id());
             var actorGrants = jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=?", String.class, actor.user().id());
             if (!actorGrants.containsAll(target.tenantIds()))
                 throw new ApiError(403, "TARGET_MANAGEMENT_FORBIDDEN", "目标当前单位授权超出操作者管理范围");
         }
         if (!scopes.covers(actor.user().id(), target.id()))
             throw new ApiError(403, "TARGET_MANAGEMENT_FORBIDDEN", "目标当前设备范围超出操作者管理范围");
+    }
+
+    private void checkTerminals(AuthService.Identity actor, String targetId) {
+        String operator = actor.user().id();
+        if (jdbc.queryForList("SELECT audience FROM lookup_roles WHERE user_id=?",String.class,targetId).isEmpty()) return;
+        var actorPermissions = auth.permissions(operator);
+        if (!actorPermissions.contains("device:read")) throw ApiError.forbidden("缺少设备读取权限");
+        jdbc.query("SELECT audience,role_code FROM lookup_roles WHERE user_id=?", rs -> {
+            if ("field".equals(rs.getString(1))) {
+                List<String> needed = "FIELD_OPERATOR".equals(rs.getString(2))
+                    ? List.of("device:read","device:write","maintenance:read","maintenance:write") : List.of("device:read");
+                if (!actorPermissions.containsAll(needed))
+                    throw new ApiError(403,"TARGET_MANAGEMENT_FORBIDDEN","目标账号其他端角色权限超出管理范围");
+            }
+        }, targetId);
+        jdbc.query("SELECT permission FROM lookup_permissions WHERE user_id=?", rs -> {
+            if (!actorPermissions.contains(rs.getString(1)))
+                throw new ApiError(403,"TARGET_MANAGEMENT_FORBIDDEN","目标账号其他端授权超出管理范围");
+        }, targetId);
+        var units = new java.util.HashSet<>(jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=?",String.class,operator));
+        jdbc.query("SELECT tenant_id,kind,target_id FROM lookup_grants WHERE user_id=?", rs -> {
+            String tenant = rs.getString(1), id = rs.getString(3);
+            if (!units.contains(tenant) || !switch (rs.getString(2)) {
+                case "TENANT" -> scopes.all(operator, tenant);
+                case "PLACE" -> scopes.coversPlaces(operator, tenant, List.of(id));
+                case "DEVICE" -> scopes.contains(operator, tenant, id);
+                default -> false;
+            }) throw ApiError.forbidden("目标账号其他端的授权超出管理范围");
+        },targetId);
     }
 
     /** For a template edit every assigned user must remain inside the operator's bounds. */
@@ -48,6 +78,7 @@ public class ManagementBounds {
             throw new ApiError(403, "TARGET_MANAGEMENT_FORBIDDEN", "受影响用户权限超出操作者管理范围");
         // Unit bound: platform users need a grant superset; customer users live in exactly one unit that must be granted.
         if ("PLATFORM".equals(jdbc.queryForObject("SELECT user_type FROM app_users WHERE id=?", String.class, userId))) {
+            checkTerminals(actor, userId);
             var actorGrants = jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=?", String.class, actor.user().id());
             var targetGrants = jdbc.queryForList("SELECT tenant_id FROM user_tenant_grants WHERE user_id=?", String.class, userId);
             if (!actorGrants.containsAll(targetGrants))

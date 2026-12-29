@@ -8,8 +8,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fireplatform.bootstrap.Bootstrap;
 import com.fireplatform.legacyingest.mirror.LegacyMirrorIntakeService;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +65,8 @@ class LegacyMirrorIngestTest {
     }
 
     @BeforeEach void reset() throws Exception {
+        for (String table : new String[]{"alarm_notification_claims", "alarm_session_events", "alarm_session_members", "alarm_sessions"})
+            jdbc.update("DELETE FROM " + table);
         // Finish the previous request's asynchronous intake before removing its spool and database rows.
         intake.drain();
         Path spool=SPOOL_DIR;
@@ -67,7 +74,7 @@ class LegacyMirrorIngestTest {
         try (var files = Files.walk(spool)) {
             files.sorted(Comparator.reverseOrder()).filter(path -> !path.equals(spool)).forEach(path -> { try { Files.deleteIfExists(path); } catch (Exception ignored) { } });
         }
-        for (String table : new String[]{"legacy_ingest_quarantines","legacy_ingest_events", "legacy_ingest_messages", "device_aliases",
+        for (String table : new String[]{"legacy_ingest_quarantines","legacy_ingest_events", "legacy_ingest_messages", "device_source_bindings", "device_aliases",
             "notification_attempts", "notification_records", "notification_dispatches", "notification_automation_intents",
             "alarm_configuration_outcomes", "alarm_trace_entries", "alarms", "devices", "product_version_attributes", "legacy_product_decoders",
             "product_versions", "products", "identity_command_records", "idempotency_records", "sessions",
@@ -104,15 +111,85 @@ class LegacyMirrorIngestTest {
         assertThat(jdbc.queryForObject("SELECT state FROM legacy_ingest_messages", String.class)).isEqualTo("PENDING_DECODER");
     }
 
-    @Test void sameBodyIsDeduplicatedBySha256() throws Exception {
+    @Test void sameBodyWithoutReliableKeyIsQueuedPerReceiptAndNotSwallowed() throws Exception {
+        String body = LORAWAN.replace("\"fcnt\":327,", "").replace("\"datetime\":\"2026-10-30T07:07:22Z\",", "");
         String path = "/ingest/ttl/api/api/notify/v1/x/lorawan_turbo/telemetry";
-        mvc.perform(post(path).header("X-Ingest-Token", "mirror-secret")
-                .contentType(MediaType.APPLICATION_JSON).content(LORAWAN)).andExpect(status().isAccepted());
-        mvc.perform(post(path).header("X-Ingest-Token", "mirror-secret")
-                .contentType(MediaType.APPLICATION_JSON).content(LORAWAN))
-            .andExpect(status().isAccepted()).andExpect(jsonPath("$.duplicate").value(true));
+        mirrorPost(path, body).andExpect(status().isAccepted()).andExpect(jsonPath("$.duplicate").value(false));
+        mirrorPost(path, body).andExpect(status().isAccepted()).andExpect(jsonPath("$.duplicate").value(false));
         intake.drain();
-        assertThat(count("queue", ".json") + count("done", ".json")).isEqualTo(1);
+        assertThat(count("queue", ".json")).isZero();
+        assertThat(count("done", ".json")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages", Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages WHERE observed_at IS NULL", Long.class)).isEqualTo(2);
+    }
+
+    @Test void sameReliableKeyReplayIsDeduplicatedByIngestAfterMirrorAccept() throws Exception {
+        String path = "/ingest/ttl/api/api/notify/v1/x/lorawan_turbo/telemetry";
+        mirrorPost(path, LORAWAN).andExpect(status().isAccepted()).andExpect(jsonPath("$.duplicate").value(false));
+        intake.drain();
+        mirrorPost(path, LORAWAN).andExpect(status().isAccepted()).andExpect(jsonPath("$.duplicate").value(false));
+        intake.drain();
+        assertThat(count("done", ".json")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT duplicate_count FROM legacy_ingest_messages", Long.class)).isEqualTo(1);
+    }
+
+    @Test void retryUsesOriginalReceiptTimeAndKeepsAttemptTimeSeparate() throws Exception {
+        String body = LORAWAN.replace("\"fcnt\":327,", "").replace("\"datetime\":\"2026-10-30T07:07:22Z\",", "");
+        String id = "retry-" + UUID.randomUUID();
+        OffsetDateTime received = OffsetDateTime.now(ZoneOffset.UTC).minusHours(2).truncatedTo(ChronoUnit.MICROS);
+        OffsetDateTime retried = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(5).truncatedTo(ChronoUnit.MICROS);
+        queueStored(id, "lorawan_turbo", body, received, retried, 1);
+        intake.drain();
+        assertThat(jdbc.queryForObject("SELECT received_at FROM legacy_ingest_messages WHERE payload_sha256=?",
+            OffsetDateTime.class, com.fireplatform.shared.Digests.sha256(body)).toInstant()).isEqualTo(received.toInstant());
+        var done = json.readTree(Files.readString(SPOOL_DIR.resolve("done").resolve(id + ".json")));
+        assertThat(done.path("received_at").asText()).isEqualTo(received.toString());
+        assertThat(done.path("last_attempt_at").asText()).isEqualTo(retried.toString());
+    }
+
+    @Test void checkpointRetryAfterCommittedIngestReusesReceiptIdentityWithoutNewEvents() throws Exception {
+        String body = "{\"deviceId\":\"0000000000000001\",\"parseMsg\":[{\"method\":\"thing.event.heartbeat\","
+            + "\"params\":[{\"battery\":80}]}]}";
+        String id = "checkpoint-" + UUID.randomUUID();
+        OffsetDateTime received = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(30).truncatedTo(ChronoUnit.MICROS);
+        queueStored(id, "formttl", body, received, null, 0);
+        intake.drain();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages", Long.class)).isEqualTo(1);
+        long events = jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events", Long.class);
+        Files.move(SPOOL_DIR.resolve("done").resolve(id + ".json"), SPOOL_DIR.resolve("queue").resolve(id + ".json"),
+            StandardCopyOption.REPLACE_EXISTING);
+        intake.drain();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_messages", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT duplicate_count FROM legacy_ingest_messages", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events", Long.class)).isEqualTo(events);
+        assertThat(Files.exists(SPOOL_DIR.resolve("done").resolve(id + ".json"))).isTrue();
+    }
+
+    @Test void verifiedPlatformAliasPreventsAnotherPlatformClaimingDeviceEui() throws Exception {
+        jdbc.update("INSERT INTO device_aliases(id,tenant_id,device_id,kind,alias_value,origin,created_at,verified_platform) " +
+            "VALUES (?, 't1', 'd1', 'VENDOR_ID', ?, 'MANUAL', ?, 'aep_turbo')",
+            UUID.randomUUID().toString(), "verified-" + UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC));
+        String path = "/ingest/ttl/api/api/notify/v1/x/lorawan_turbo/telemetry";
+        mirrorPost(path, LORAWAN).andExpect(status().isAccepted());
+        intake.drain();
+        var row = jdbc.queryForMap("SELECT tenant_id,device_id,state,failure_code FROM legacy_ingest_messages");
+        assertThat(row.get("tenant_id")).isNull();
+        assertThat(row.get("device_id")).isNull();
+        assertThat(row.get("state")).isEqualTo("FAILED");
+        assertThat(row.get("failure_code")).isEqualTo("UNKNOWN_DEVICE");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_quarantines", Long.class)).isEqualTo(1L);
+    }
+
+    @Test void activeOtherSourceBindingPreventsLegacyClaim() throws Exception {
+        jdbc.update("INSERT INTO device_source_bindings(id,tenant_id,device_id,driver_key,source_external_id,generation,state,bound_at) " +
+            "VALUES (?, 't1', 'd1', 'HIKVISION_FIRECLOUD', ?, 1, 'ACTIVE', ?)",
+            UUID.randomUUID().toString(), "hik-" + UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC));
+        String path = "/ingest/ttl/api/api/notify/v1/x/lorawan_turbo/telemetry";
+        mirrorPost(path, LORAWAN).andExpect(status().isAccepted());
+        intake.drain();
+        assertThat(jdbc.queryForObject("SELECT device_id FROM legacy_ingest_messages", String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT failure_code FROM legacy_ingest_messages", String.class)).isEqualTo("UNKNOWN_DEVICE");
     }
 
     @Test void wrongTokenReturns401AndNothingIsStored() throws Exception {
@@ -170,7 +247,7 @@ class LegacyMirrorIngestTest {
                 .contentType(MediaType.APPLICATION_JSON).content(LWM2M)).andExpect(status().isAccepted());
         intake.drain();
         var row = jdbc.queryForMap("SELECT vendor_device_id,device_id,observed_at FROM legacy_ingest_messages");
-        assertThat(row.get("vendor_device_id")).isEqualTo("d632df53dd3e4a488530cb7efcff945a");
+        assertThat(row.get("vendor_device_id")).isEqualTo(json.readTree(LWM2M).required("deviceId").asText());
         assertThat(row.get("device_id")).isEqualTo("d3");
         assertThat(row.get("observed_at").toString()).startsWith("2026-11-01T20:22:59");
     }
@@ -184,6 +261,23 @@ class LegacyMirrorIngestTest {
         assertThat(row.get("vendor_platform")).isEqualTo("oceanconnect_turbo");
         assertThat(row.get("state")).isEqualTo("PENDING_DECODER");
         assertThat(row.get("device_id")).isEqualTo("d4");
+    }
+
+    private void queueStored(String id, String platform, String body, OffsetDateTime received, OffsetDateTime lastAttempt, int attempts) throws Exception {
+        var stored = new java.util.LinkedHashMap<String, Object>();
+        stored.put("id", id); stored.put("ingress", "HTTP_NOTIFY");
+        stored.put("original_uri", "/api/notify/v1/x/" + platform + "/telemetry"); stored.put("platform", platform);
+        stored.put("message_type", null); stored.put("body", body); stored.put("headers", Map.of());
+        stored.put("sha256", com.fireplatform.shared.Digests.sha256(body));
+        stored.put("received_at", received.toString()); stored.put("last_attempt_at", lastAttempt == null ? null : lastAttempt.toString());
+        stored.put("attempts", attempts);
+        Files.createDirectories(SPOOL_DIR.resolve("queue"));
+        Files.writeString(SPOOL_DIR.resolve("queue").resolve(id + ".json"), json.writeValueAsString(stored), StandardCharsets.UTF_8);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions mirrorPost(String path, String body) throws Exception {
+        return mvc.perform(post(path).header("X-Ingest-Token", "mirror-secret")
+            .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     private int count(String subdir, String suffix) {

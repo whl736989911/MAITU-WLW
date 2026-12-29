@@ -22,7 +22,7 @@ export const stateNames: Record<string, string> = {
   ONLINE: '在线', OFFLINE: '离线', UNACTIVATED: '未激活', UNKNOWN: '状态未确认',
   NORMAL: '正常', FIRE: '火警', RECOVERY: '恢复事件', RECOVERY_UNVERIFIED: '恢复待核验（缺少来源时间）', FAULT: '故障',
   PENDING: '待复核', UNHANDLED: '待复核', HANDLED: '已处理',
-  TRUE_FIRE: '真实火警', FALSE_ALARM: '误报', TEST: '测试', DEVICE_ALARM: '设备报警',
+  TRUE_FIRE: '火警', COOKING: '做饭', DUST: '灰尘', BURNING_PAPER: '烧纸', FALSE_ALARM: '误报', TEST: '测试', DEVICE_ALARM: '设备报警',
 }
-export const conclusions = [ ['TRUE_FIRE', '真实火警'], ['FALSE_ALARM', '误报'], ['TEST', '测试'], ['DEVICE_ALARM', '设备报警'] ] as const
+export const conclusions = [ ['TRUE_FIRE', '火警'], ['TEST', '测试'], ['COOKING', '做饭'], ['DUST', '灰尘'], ['BURNING_PAPER', '烧纸'], ['OTHER', '其他'] ] as const
 export function statusLabel(value: string | null | undefined) { return value ? stateNames[value] ?? `未知状态（${value}）` : '未上报' }

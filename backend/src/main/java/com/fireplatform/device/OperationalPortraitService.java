@@ -130,6 +130,8 @@ public class OperationalPortraitService {
         }
         if(!r.selectedLabels().contains("LONG_OFFLINE")) out.add(result("LONG_OFFLINE","NOT_SELECTED",0,null,"未选择标签",null));
         else if(d.lastMessageAt()==null) out.add(result("LONG_OFFLINE","MISSING",0,null,"设备没有最近上报时间",null));
+        else if(d.lastMessageAt().isAfter(now) || !Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM legacy_ingest_events WHERE tenant_id=? AND device_id=? AND kind='HEARTBEAT' AND history_only=FALSE AND observed_at<=?)",Boolean.class,d.tenantId(),d.id(),now)))
+            out.add(result("LONG_OFFLINE","MISSING",0,null,"缺少可信的独立心跳或最近上报时间异常",null));
         else out.add(new LabelResult("LONG_OFFLINE","OK",PortraitThresholds.longOffline(d.lastMessageAt(),now,r.longOfflineDays()),1,Long.toString(Math.max(0,java.time.Duration.between(d.lastMessageAt(),now).toDays())),"按最近设备上报时间与配置天数计算",d.lastMessageAt()));
         return List.copyOf(out);
     }
@@ -139,7 +141,7 @@ public class OperationalPortraitService {
         if(attributes.isEmpty()) return result("WEAK_SIGNAL","UNSUPPORTED",0,null,"设备产品版本未声明指标 "+rule.weakSignalMetric(),null);
         String type=attributes.getFirst()[0]==null?"":attributes.getFirst()[0].trim().toLowerCase(Locale.ROOT);
         if(!Set.of("number","numeric","integer","int","decimal","float","double","long").contains(type)) return result("WEAK_SIGNAL","UNSUPPORTED",0,null,"产品版本指标类型不是已确认的数值类型",null);
-        var observations=jdbc.query("SELECT params_json,observed_at FROM legacy_ingest_events WHERE tenant_id=? AND device_id=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at",(rs,n)->new Object[]{rs.getString(1),rs.getObject(2,OffsetDateTime.class)},device.tenantId(),device.id(),from,now);
+        var observations=jdbc.query("SELECT params_json,observed_at FROM legacy_ingest_events WHERE tenant_id=? AND device_id=? AND superseded_heartbeat=FALSE AND observed_at>=? AND observed_at<=? ORDER BY observed_at",(rs,n)->new Object[]{rs.getString(1),rs.getObject(2,OffsetDateTime.class)},device.tenantId(),device.id(),from,now);
         int samples=0,weak=0;OffsetDateTime latest=null;
         for(Object[] observation:observations) {
             try {

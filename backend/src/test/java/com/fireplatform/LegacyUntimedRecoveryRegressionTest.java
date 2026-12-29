@@ -80,12 +80,12 @@ class LegacyUntimedRecoveryRegressionTest {
             .andExpect(jsonPath("$.duplicate").value(false))
             .andExpect(jsonPath("$.events").value(1));
 
-        // Control: identical wire body is an exact duplicate, so a fresh untimed recovery body is required.
+        // Equal bodies without a source time or sequence cannot prove retransmission.
         mvc.perform(post("/v1/formttl/alarm/telemetry")
                 .header("X-Legacy-Token", "untimed-recovery-token")
                 .contentType(MediaType.APPLICATION_JSON).content(body))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.duplicate").value(true));
+            .andExpect(jsonPath("$.duplicate").value(false));
 
         String laterState = jdbc.queryForObject(
             "SELECT physical_state FROM alarms WHERE id=?", String.class, LATER_KNOWN_FIRE);

@@ -206,7 +206,7 @@ function Content({ permissions, scopeTenantIds, scopePlaceIds }: { permissions: 
 
     <Card><CardContent>
       <h2>明确操作目标</h2>
-      <p className="muted-note">操作目标只由本页选择，不继承左侧读取范围，也不会自动选择第一行。写入/试算/执行前服务端再次校验单位授权。</p>
+      <p className="muted-note">操作目标只由本页选择，不继承当前读取范围，也不会自动选择第一行。写入/试算/执行前服务端再次校验单位授权。</p>
       {units.loading ? <Loading/> : units.error != null ? <ErrorNotice error={units.error} retry={units.refresh}/> : <div className="field">
         <Label htmlFor="retention-target-unit">目标单位</Label>
         <Select id="retention-target-unit" aria-label="目标单位" showSearch optionFilterProp="label" value={target || undefined}

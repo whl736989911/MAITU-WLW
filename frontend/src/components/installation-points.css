@@ -1,0 +1,36 @@
+.installation-assignments { display: grid; gap: .75rem; margin: 1rem 0; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card); min-width: 0; }
+.installation-assignments h4, .installation-detail h4 { margin: .85rem 0 .35rem; font-size: .9rem; }
+.installation-current { display: grid; gap: .65rem; padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--muted); min-width: 0; }
+.installation-current h3 { margin: .2rem 0; font-size: 1rem; overflow-wrap: anywhere; }
+.installation-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.installation-history-table { margin-top: .5rem; }
+.installation-history-table td { vertical-align: top; }
+.installation-option-list { display: grid; gap: .4rem; max-height: 20rem; overflow: auto; padding: .35rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.installation-option { display: flex; align-items: flex-start; gap: .5rem; padding: .45rem .5rem; border-radius: var(--radius); cursor: pointer; }
+.installation-option:hover { background: var(--muted); }
+.installation-option input { margin-top: .25rem; }
+.installation-option > span { display: grid; gap: .15rem; min-width: 0; }
+.installation-option small, .installation-option span { overflow-wrap: anywhere; }
+.installation-option small { color: var(--muted-foreground); }
+.installation-choice { display: grid; gap: .35rem; margin: 0; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.installation-choice legend { padding-inline: .3rem; font-size: .85rem; color: var(--muted-foreground); }
+.installation-picker { display: grid; gap: .55rem; }
+.installation-picker-search { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.installation-picker-search .input-icon { flex: 1 1 14rem; }
+.installation-batch-list { margin: .4rem 0; padding-inline-start: 1.1rem; max-height: 12rem; overflow: auto; font-size: .85rem; }
+.installation-ledger-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem; margin: .6rem 0 1rem; }
+.installation-ledger-toolbar .field { min-width: min(24rem, 100%); }
+.installation-tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 .85rem; }
+.installation-filters { display: grid; gap: .55rem; margin-bottom: .75rem; }
+.installation-filters .search-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.installation-filters .search-form .input-icon { flex: 1 1 16rem; }
+.installation-batch-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.installation-points-table td, .installation-stock-table td { vertical-align: top; }
+.installation-corrections { margin: .4rem 0; padding-inline-start: 1.1rem; display: grid; gap: .3rem; font-size: .85rem; }
+.installation-corrections li { display: grid; gap: .15rem; }
+.installation-corrections time { color: var(--muted-foreground); }
+.installation-detail { display: grid; gap: .5rem; }
+@media (max-width: 850px) {
+  .installation-picker-search, .installation-filters .search-form { align-items: stretch; }
+  .installation-picker-search > *, .installation-filters .search-form > * { flex: 1 1 100%; }
+}

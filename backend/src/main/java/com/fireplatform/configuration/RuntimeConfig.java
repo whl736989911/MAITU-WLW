@@ -16,6 +16,7 @@ import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
 @Configuration
 public class RuntimeConfig {
     private final String storage;
+    private final Set<String> notificationOwners;
     private final boolean genericIngestEnabled;
     private final boolean reparseEnabled;
     private final int taskPollMs;
@@ -49,6 +50,13 @@ public class RuntimeConfig {
         if (storage.equals("postgresql") && !url.startsWith("jdbc:postgresql:"))
             throw new IllegalStateException("PostgreSQL storage requires a PostgreSQL JDBC URL");
         roles = Arrays.stream(env.getProperty("app.roles", "all").split(",", -1)).map(String::trim).distinct().toList();
+        String assignments=env.getProperty("app.notification-owned-channels",env.getProperty("APP_NOTIFICATION_OWNED_CHANNELS",""));
+        notificationOwners=Arrays.stream(assignments.split(",")).map(String::trim).filter(s->!s.isEmpty())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if(notificationOwners.stream().anyMatch(s->!s.matches("[^,:\\s*]+:(SMS|VOICE|WECHAT)")))
+            throw new IllegalStateException("Invalid APP_NOTIFICATION_OWNED_CHANNELS: expected tenant:channel");
+        if(env.getProperty("fire.notification.real-enabled",Boolean.class,false) && realNotificationWorkerEnabled() && notificationOwners.isEmpty())
+            throw new IllegalStateException("Real notification worker requires explicit APP_NOTIFICATION_OWNED_CHANNELS");
         genericMessageWorkerEnabled=genericIngestEnabled&&(roles.contains("all")||roles.contains("worker"));
         applicationOutputEnabled=env.getProperty("app.application-output-enabled",Boolean.class,env.getProperty("APP_APPLICATION_OUTPUT_ENABLED",Boolean.class,false));
         applicationOutputPollMs=alarmChangeBound(env,"app.application-output-poll-ms","APP_APPLICATION_OUTPUT_POLL_MS",1000,250,60000);
@@ -62,6 +70,7 @@ public class RuntimeConfig {
     public boolean alarmChangeReadEnabled(){return alarmChangeReadEnabled&&apiEnabled();}
     public boolean alarmChangePublisherEnabled(){return alarmChangePublishEnabled&&(roles.contains("all")||roles.contains("worker"));}
     public boolean realNotificationWorkerEnabled(){return roles.contains("all")||roles.contains("worker");}
+    public boolean ownsNotification(String tenant,String channel){return notificationOwners.contains(tenant+":"+channel);}
     public int alarmChangePollMs(){return alarmChangePollMs;}
     public int alarmChangeBatchSize(){return alarmChangeBatchSize;}
     public int hikvisionCallbackPollMs(){return hikvisionCallbackPollMs;}

@@ -1,0 +1,403 @@
+/* 技术管理、通信诊断与本机系统设置。仅模块前缀选择器；沿用工作台主题变量。 */
+.tech {
+  --tech-line: var(--line, #d9e2ef);
+  --tech-ink: var(--ink, #192d48);
+  --tech-muted: var(--muted, #536782);
+  --tech-accent: var(--accent, #215ac5);
+  --tech-soft: var(--tint, #edf3fc);
+  --tech-red: var(--red, #ac2c23);
+  --tech-amber: var(--amber, #8d5100);
+  --tech-ok: var(--ok, #066454);
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  min-width: 0;
+  color: var(--tech-ink);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.tech * { box-sizing: border-box; }
+.tech h2 { font-size: 20px; line-height: 1.35; }
+.tech h3 { font-size: 16px; line-height: 1.4; }
+.tech p { margin: 0; }
+.tech small,
+.tech .tech-muted { color: var(--tech-muted); font-size: 13px; line-height: 1.65; }
+.tech a { color: var(--tech-accent); }
+.tech :is(button, input, select):focus-visible,
+.tech a:focus-visible { outline: 3px solid var(--tech-accent); outline-offset: 2px; }
+
+/* 卡片与通用部件 */
+.tech-card {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--tech-line);
+  border-radius: 10px;
+  background: var(--paper, #fff);
+}
+.tech-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 18px 20px;
+}
+.tech-hero > div:first-child { flex: 1 1 280px; min-width: 0; }
+.tech-eyebrow {
+  margin-bottom: 4px;
+  color: var(--tech-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.tech-section { min-width: 0; }
+.tech-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.tech-section-head h2,
+.tech-section-head h3 { margin: 0; }
+.tech-section-head small { display: block; margin-top: 3px; }
+.tech-callout {
+  flex: 1 1 100%;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--tech-accent);
+  border-radius: 4px;
+  background: var(--tech-soft);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.tech-note {
+  margin-top: 10px;
+  color: var(--tech-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.tech-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.tech-hero .tech-actions { margin-top: 0; }
+.tech .tech-link-btn,
+.tech .tech-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 5px 11px;
+  border: 1px solid var(--tech-line);
+  border-radius: 5px;
+  background: var(--paper, #fff);
+  color: var(--tech-accent);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+}
+.tech .tech-link-btn:hover,
+.tech .tech-chip:hover { background: var(--tech-soft); text-decoration: none; }
+.tech .tech-chip[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--tech-accent);
+  color: var(--on-accent, #fff);
+}
+.tech-back {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.tech-back:hover { text-decoration: underline; }
+
+/* 状态与故障标记 */
+.tech-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--tech-line);
+  border-radius: 999px;
+  background: var(--paper, #fff);
+  color: var(--tech-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.tech-badge.is-online { border-color: currentColor; background: var(--quiet, #eaf6f1); color: var(--tech-ok); }
+.tech-badge.is-offline { border-color: currentColor; background: var(--alarm, #fff1ee); color: var(--tech-red); }
+.tech-badge.is-unreported { border-color: currentColor; color: var(--tech-amber); }
+.tech-badge.is-unknown { border-color: currentColor; background: var(--tech-soft); color: var(--tech-muted); }
+.tech-badge.is-fault,
+.tech-badge.is-weak { border-color: currentColor; color: var(--tech-amber); }
+.tech-status-line { color: var(--tech-muted); font-size: 13px; line-height: 1.6; }
+
+/* 来源概览与型号参数 */
+.tech-source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.tech-source-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--tech-line);
+  border-radius: 8px;
+  background: var(--paper, #fff);
+  color: var(--tech-ink);
+  text-align: left;
+  font-weight: 400;
+}
+.tech-source-card:hover { border-color: var(--tech-accent); }
+.tech-source-card[aria-pressed="true"] {
+  border-color: var(--tech-accent);
+  background: var(--tech-soft);
+  box-shadow: inset 4px 0 var(--tech-accent);
+}
+.tech-source-name { color: var(--tech-ink); font-size: 15px; font-weight: 600; }
+.tech-source-card strong {
+  color: var(--tech-ink);
+  font: 600 22px/1.25 Consolas, monospace;
+}
+.tech-source-card strong small {
+  margin-left: 3px;
+  color: var(--tech-muted);
+  font: 400 13px/1.4 'Microsoft YaHei', system-ui, sans-serif;
+}
+.tech-model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.tech-model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--tech-line);
+  border-radius: 8px;
+  background: var(--paper, #fff);
+}
+.tech-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.tech-model-head h3 { margin: 0; font: 600 18px/1.3 Consolas, monospace; color: var(--tech-ink); }
+.tech-model-card .tech-muted { font-size: 12.5px; }
+.tech-params { display: grid; gap: 4px; margin: 0; font-size: 12.5px; }
+.tech-params > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; }
+.tech-params dt { color: var(--tech-muted); }
+.tech-params dd { margin: 0; color: var(--tech-ink); }
+.tech-model-card .tech-chip { align-self: flex-start; margin-top: 2px; }
+
+/* 筛选与设备清单 */
+.tech-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tech-toolbar input[type="search"],
+.tech-toolbar select {
+  width: auto;
+  min-height: 40px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--tech-line);
+  border-radius: 5px;
+  background: var(--paper, #fff);
+  color: var(--tech-ink);
+  font-size: 14px;
+}
+.tech-toolbar input[type="search"] { flex: 1 1 220px; min-width: 0; }
+.tech-toolbar select { flex: 0 1 146px; min-width: 0; }
+.tech-toolbar .tech-link-btn { flex: none; min-height: 40px; }
+.tech-results-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 2px;
+}
+.tech-results-head h3 { margin: 0; }
+.tech-results-head h3 small { margin-left: 4px; font-weight: 400; }
+.tech-device-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.tech-device {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--tech-line);
+  border-radius: 8px;
+  background: var(--paper, #fff);
+}
+.tech-device-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+}
+.tech-device-id {
+  margin-right: 2px;
+  font: 700 16px/1.3 Consolas, monospace;
+  text-decoration: none;
+}
+.tech-device-meta { color: var(--tech-muted); font-size: 12.5px; line-height: 1.55; }
+.tech-readings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.tech-readings div { display: flex; align-items: baseline; gap: 5px; }
+.tech-readings dt { color: var(--tech-muted); }
+.tech-readings dd { margin: 0; color: var(--tech-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tech-device-links { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
+.tech-device-links a { font-weight: 600; text-decoration: none; }
+.tech-device-links a:hover { text-decoration: underline; }
+.tech-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 26px 12px;
+  border: 1px dashed var(--tech-line);
+  border-radius: 8px;
+  color: var(--tech-muted);
+  text-align: center;
+}
+
+/* 通信诊断详情 */
+.tech-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.tech-detail-head > div:first-child { min-width: 0; }
+.tech-detail-head h2 { margin: 0; font: 700 24px/1.25 Consolas, monospace; overflow-wrap: anywhere; }
+.tech-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.tech-fact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.tech-fact {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--tech-line);
+  border-radius: 7px;
+  background: var(--paper, #fff);
+}
+.tech-fact.is-wide { grid-column: 1 / -1; }
+.tech-fact dt { color: var(--tech-muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+.tech-fact dd { margin: 5px 0 0; color: var(--tech-ink); font-size: 15px; font-weight: 600; line-height: 1.5; }
+.tech-fact dd small { display: block; margin-top: 3px; font-weight: 400; }
+.tech-missing h2 { margin-top: 2px; font-size: 18px; }
+.tech-diagnosis-list {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.tech-diagnosis-list li::marker { color: var(--tech-muted); }
+.tech-diagnosis-list b { font-weight: 600; }
+
+/* 本机系统状态与配置 */
+.tech-runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.tech-runtime-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--tech-line);
+  border-radius: 8px;
+  background: var(--paper, #fff);
+}
+.tech-runtime-card > span { color: var(--tech-muted); font-size: 12px; font-weight: 600; }
+.tech-runtime-card strong { color: var(--tech-ink); font-size: 17px; line-height: 1.4; }
+.tech-runtime-card small { display: block; margin-top: 1px; font-size: 12.5px; line-height: 1.65; }
+.tech-form { display: grid; gap: 14px; margin-top: 12px; }
+.tech-field { display: grid; gap: 5px; }
+.tech-field label { margin: 0; color: var(--tech-ink); font-size: 14px; font-weight: 600; }
+.tech-field select {
+  width: 100%;
+  min-height: 42px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--tech-line);
+  border-radius: 6px;
+  background: var(--paper, #fff);
+  color: var(--tech-ink);
+  font-size: 14px;
+}
+.tech-help { color: var(--tech-muted); font-size: 12.5px; line-height: 1.7; }
+.tech-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.tech-form-actions .primary { min-height: 42px; }
+.tech-warn { color: var(--tech-red); font-size: 13px; font-weight: 600; }
+.tech-warn:empty { display: none; }
+.tech #choiceSettings:empty { display: none; }
+
+@media (max-width: 600px) {
+  .tech-card { padding: 13px 12px; }
+  .tech-hero { padding: 15px 13px; }
+  .tech-hero .tech-actions,
+  .tech-actions { gap: 6px; }
+  .tech .tech-link-btn,
+  .tech .tech-chip { min-height: 42px; padding: 6px 10px; }
+  .tech-toolbar select { flex: 1 1 130px; }
+  .tech-toolbar input[type="search"] { flex-basis: 100%; }
+  .tech-toolbar .tech-link-btn { flex: 1 1 auto; }
+  .tech-model-grid,
+  .tech-source-grid,
+  .tech-fact-grid,
+  .tech-runtime-grid,
+  .tech-device-list { grid-template-columns: 1fr; }
+  .tech-params > div { grid-template-columns: 82px minmax(0, 1fr); }
+}

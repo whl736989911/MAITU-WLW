@@ -24,7 +24,7 @@ type FormMode = 'create' | 'edit' | null
 export function FireArchivesPage() {
   const s = useSession()
   const correct = s.audience === 'management' ? s.user?.user_type === 'PLATFORM' : s.user?.user_type === 'CUSTOMER'
-  if (!s.token || !correct || s.user?.must_change_password || !s.permissions.includes('fire-archives:read') || String(s.page) !== PAGE)
+  if (!s.token || s.audience === 'field' || !correct || s.user?.must_change_password || !s.permissions.includes('fire-archives:read') || String(s.page) !== PAGE)
     return <Empty title="当前无消防档案读取范围"/>
   const frame = `${s.authGeneration}`
   return <Content key={frame} permissions={[...s.permissions]} audience={s.audience} sessionTenant={s.user?.tenant_id ?? ''}
@@ -189,14 +189,14 @@ function Content({ permissions, audience, sessionTenant, scopeTenantIds, scopePl
       {intent.phase === 'CONFLICT' && <div className="version-actions"><Button variant="outline" onClick={() => { refreshAll(); void intent.reload() }}>刷新并放弃旧意图</Button></div>}
       {intent.phase === 'PENDING' && <p className="muted-note">正在等待服务端结果；不要关闭浏览器或创建另一意图。</p>}
     </section>}
-    {audience === 'management' && scopeTenantIds.length === 0 && scopePlaceIds.length === 0 && <p className="muted-note">当前未选择单位/位置范围，档案列表为空；请从左侧范围树选择后再查询。</p>}
+    {audience === 'management' && scopeTenantIds.length === 0 && scopePlaceIds.length === 0 && <p className="muted-note">当前未选择单位/位置范围，档案列表为空；请从单位与位置筛选选择后再查询。</p>}
     {localError != null && <ErrorNotice error={localError}/>}
     {mode && canWrite && !frozenBanner && !completion && <section aria-label="档案表单" style={{ ...wrap, border: '1px solid #c6d5bb', borderRadius: 12, padding: 16 }}>
       <h2>{mode === 'create' ? '新建档案' : '编辑档案（对象所属单位）'}</h2>
       <form className="form-stack" onSubmit={submitMetadata}>
         {mode === 'create' && <TargetUnitSelect audience={audience} permissions={permissions} value={targetUnit}
           onChange={value => { setTargetUnit(value); setDevice(''); setDeviceRef(undefined); setPlace(''); setPlaceRef(undefined) }} disabled={busy}/>}
-        {mode === 'create' && <p className="muted-note">目标单位只影响本次写入；不会改变左侧单位/位置读取范围，也不会增加权限。</p>}
+        {mode === 'create' && <p className="muted-note">目标单位只影响本次写入；不会改变当前单位/位置读取范围，也不会增加权限。</p>}
         {mode === 'edit' && <p className="muted-note">对象所属单位：{archive?.tenant_id ?? unit}</p>}
         <div className="field"><Label htmlFor="archive-title">标题</Label><Input id="archive-title" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} required/></div>
         <div className="field"><Label htmlFor="archive-category">分类（单位自填文本）</Label><Input id="archive-category" value={category} maxLength={120} onChange={event => setCategory(event.target.value)} required/></div>

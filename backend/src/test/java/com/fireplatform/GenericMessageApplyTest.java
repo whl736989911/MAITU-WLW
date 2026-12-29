@@ -50,6 +50,7 @@ class GenericMessageApplyTest {
 
     @BeforeEach void reset() throws Exception {
         N04TestScopes.clear(jdbc);
+        for(String table:List.of("retention_runs","retention_policies","reparse_attempts","reparse_jobs")) jdbc.update("DELETE FROM "+table);
         for(String table:List.of("alarm_configuration_outcomes","alarm_reminder_schedule","resource_linkage_outcomes","message_outbox","device_message_watermark","device_task_applications","processing_attempts","processing_tasks","notification_automation_intents","alarm_change_outbox","alarm_change_heads","alarm_trace_entries","duty_fault_handling_history","duty_fault_handlings","legacy_ingest_events","message_previews","raw_messages","active_source_bindings","source_bindings","ingestion_sources","real_device_battery_observations","device_battery_threshold_changes","device_battery_threshold_overrides", "device_place_history", "device_version_history", "device_profile_snapshots","profile_rules","device_battery_observations","device_events","alarms","devices","places","product_versions","products","identity_command_records","idempotency_records","sessions","user_permissions","user_tenant_grants","app_users","tenants","audit_log")) jdbc.update("DELETE FROM "+table);
         bootstrap.run(new DefaultApplicationArguments());
         jdbc.update("INSERT INTO tenants(id,name) VALUES ('tenant-a','Generic test tenant A'),('tenant-b','Generic test tenant B')");
@@ -96,6 +97,63 @@ class GenericMessageApplyTest {
     }
     ResultActions apply(String id,long revision,String key) throws Exception {
         return call(HttpMethod.POST,"/api/management/messages/"+id+"/apply",root,"tenant-a",key,Map.of("expected_revision",revision,"reason","Generic apply test"));
+    }
+
+    @Test void retentionOnlyDropsReplacedHeartbeatBodiesAndPreservesReplayAndProtectedPreviews() throws Exception {
+        var schema=parser.defaultSchema();
+        ((ArrayNode)schema.get("event_mappings")).addObject().put("raw_value","HB").put("event_type","HEARTBEAT");
+        var caps=json.createObjectNode().put("fire","SUPPORTED").put("recovery","SUPPORTED").put("battery","SUPPORTED").put("heartbeat","SUPPORTED");
+        String hb="{\"event\":\"HB\",\"battery\":80}";
+        var f=fixture(publishVersion(schema,caps,List.of(
+            new ProductInputs.Sample("fire","FIRE","{\"event\":\"FIRE\",\"battery\":0}","FIRE",BigDecimal.ZERO,List.of()),
+            new ProductInputs.Sample("recovery","RECOVERY","{\"event\":\"RECOVERY\",\"battery\":50}","RECOVERY",new BigDecimal("50"),List.of()),
+            new ProductInputs.Sample("heartbeat","HEARTBEAT",hb,"HEARTBEAT",new BigDecimal("80"),List.of()),
+            new ProductInputs.Sample("unknown","UNKNOWN","{}","UNKNOWN",null,List.of()),
+            new ProductInputs.Sample("malformed","MALFORMED","{","UNKNOWN",null,List.of()))));
+        var time=java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).minusDays(60).withNano(0);
+        var ids=new java.util.ArrayList<String>();
+        for(int i=0;i<5;i++) {
+            var stamp=time.plusMinutes(i);
+            var id=capture(f,"hb-"+i,(long)i,stamp.toString(),i==3?"{\"event\":\"FIRE\",\"battery\":20}":hb).get("raw_message_id").asText();
+            ids.add(id);
+            jdbc.update("UPDATE raw_messages SET received_at=? WHERE id=?",stamp.plusSeconds(1),id);
+            apply(id,0,UUID.randomUUID().toString()).andExpect(status().isOk()).andExpect(jsonPath("$.application_state").value("APPLIED"));
+        }
+        String base="/api/management/messages/", retention="/api/management/retention/", kind="RAW_MESSAGES";
+        var policy=body(call(HttpMethod.POST,retention+"policies",root,"tenant-a","hb-policy",Map.of(
+            "kind",kind,"keep_days",30,"enabled",true,"expected_revision",0,"reason","测试心跳留存")).andExpect(status().isOk()));
+        for(int i=1;i<=2;i++) call(HttpMethod.POST,base+ids.get(i)+"/preview",root,"tenant-a","hb-preview-"+i,
+            Map.of("expected_revision",1,"reason","查看心跳")).andExpect(status().isOk());
+        call(HttpMethod.POST,base+ids.get(2)+"/reparse",root,"tenant-a","hb-reparse",Map.of("reason","保留重解析证据")).andExpect(status().isOk());
+        var dry=body(call(HttpMethod.POST,retention+"preview",root,"tenant-a","dry-1",Map.of("kind",kind)).andExpect(status().isOk()));
+        assertThat(dry.get("eligible").asLong()).isOne();
+        var target=ids.get(1);
+        call(HttpMethod.POST,base+target+"/preview",root,"tenant-a","hb-new",Map.of("expected_revision",2,"reason","再次查看")).andExpect(status().isOk());
+        var execution=new LinkedHashMap<String,Object>(Map.of("kind",kind,"expected_revision",policy.get("revision").asLong(),
+            "reason","确认移除过期心跳","preview_id",dry.get("id").asText()));
+        call(HttpMethod.POST,retention+"execute",root,"tenant-a","stale",execution).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("RETENTION_CANDIDATES_CHANGED"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_previews",Long.class)).isEqualTo(3);
+        var fresh=body(call(HttpMethod.POST,retention+"preview",root,"tenant-a","dry-2",Map.of("kind",kind)).andExpect(status().isOk()));
+        execution.put("preview_id",fresh.get("id").asText());
+        call(HttpMethod.POST,retention+"execute",root,"tenant-a","purge",execution).andExpect(status().isOk()).andExpect(jsonPath("$.deleted").value(1));
+        assertThat(jdbc.queryForList("SELECT id FROM raw_messages WHERE payload_utf8 IS NOT NULL",String.class))
+            .containsExactlyInAnyOrder(ids.get(0),ids.get(2),ids.get(3),ids.get(4));
+        assertThat(jdbc.queryForList("SELECT raw_message_id FROM message_previews",String.class)).containsExactly(ids.get(2));
+        call(HttpMethod.GET,base+target,root,"tenant-a",null,null).andExpect(status().isOk()).andExpect(jsonPath("$.message.payload_retained").value(false));
+        call(HttpMethod.GET,base+target+"/raw",root,"tenant-a",null,null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PAYLOAD_REMOVED"));
+        for(String action:List.of("preview","reparse")) call(HttpMethod.POST,base+target+"/"+action,root,"tenant-a","removed-"+action,
+            action.equals("preview")?Map.of("expected_revision",4,"reason","查看"):Map.of("reason","重解析"))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PAYLOAD_REMOVED"));
+        String occurred=time.plusMinutes(1).toString();
+        var replay=capture(f,"hb-1",1L,occurred,hb);
+        assertThat(replay.get("deduplicated").asBoolean()).isTrue();
+        assertThat(replay.get("raw_message_id").asText()).isEqualTo(target);
+        call(HttpMethod.POST,"/api/ingest/"+sid(f.source())+"/messages",token(f.source()),null,null,
+            new IngestionInputs.Envelope("hb-1",f.vendor(),null,hb.replace("80","81"),1L,occurred))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MESSAGE_ID_CONFLICT"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE raw_message_id=? AND kind='HEARTBEAT'",Long.class,target)).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_outbox",Long.class)).isEqualTo(5);
     }
 
     @Test void applyWritesDeviceFactsWatermarkAndOutboxInOneTransaction() throws Exception {
@@ -272,9 +330,11 @@ class GenericMessageApplyTest {
             assertThat(fault.observedAt()).isNotNull();
         });
         String event=faults.items().getFirst().id();
-        var handling=faultHandling.set(actor,"management","tenant-a",event,UUID.randomUUID().toString(),true,0,"已处理","fault-handling-test");
-        assertThat(handling.handled()).isTrue();
-        assertThat(duty.fault(actorId,"tenant-a",ScopeFilter.Selection.all(),event).handling().handled()).isTrue();
+        var retired=call(HttpMethod.POST,"/api/management/duty/faults/"+event+"/handling",root,"tenant-a",UUID.randomUUID().toString(),Map.of("expected_revision",0,"handled",true,"note","已处理"));
+        retired.andExpect(status().isMethodNotAllowed()).andExpect(jsonPath("$.code").value("FAULT_HANDLING_READ_ONLY"));
+        assertThat(faultHandling.history(actorId,"tenant-a",event)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM duty_fault_handlings WHERE event_id=?",Long.class,event)).isZero();
+        assertThat(duty.fault(actorId,"tenant-a",ScopeFilter.Selection.all(),event).handling()).isNull();
     }
 
     @Test void unknownTimeFireIsRetainedAsRiskWithoutLivenessBatteryOrWatermark() throws Exception {

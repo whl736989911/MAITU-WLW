@@ -31,21 +31,17 @@ class LegacyAlarmSessionTest {
     }
 
     @Test
-    void repeatedFireReusesSessionAndRecoveryAllowsANewOne() {
+    void distinctReportsSurviveRecoveryAndNewFire() {
         apply("ALARM", "{\"eventType\":\"FIRE\"}", base);
         apply("ALARM", "{\"eventType\":\"FIRE\"}", base.plusSeconds(1));
 
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms", Integer.class)).isEqualTo(1);
-        var originalOccurred = jdbc.queryForObject("SELECT occurred_at FROM alarms", OffsetDateTime.class);
-        assertThat(jdbc.queryForObject("SELECT occurrence_count FROM alarms", Long.class)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT occurred_at FROM alarms", OffsetDateTime.class)).isEqualTo(originalOccurred);
-        assertThat(jdbc.queryForObject("SELECT revision FROM alarms", Long.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT last_event_at FROM alarms", OffsetDateTime.class)).isAfter(originalOccurred);
+        assertThat(jdbc.queryForList("SELECT occurred_at FROM alarms ORDER BY occurred_at", OffsetDateTime.class))
+            .containsExactly(base,base.plusSeconds(1));
 
         apply("RECOVERY", "{}", base.plusSeconds(2));
         assertThat(jdbc.queryForObject("SELECT physical_state FROM devices WHERE id='device'", String.class)).isEqualTo("NORMAL");
         apply("ALARM", "{\"eventType\":\"FIRE\"}", base.plusSeconds(3));
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms", Integer.class)).isEqualTo(3);
     }
 
     @Test
@@ -60,11 +56,11 @@ class LegacyAlarmSessionTest {
         assertThat(jdbc.queryForObject("SELECT physical_state FROM devices WHERE id='device'",String.class)).isEqualTo("NORMAL");
     }
     @Test
-    void repeatedFaultEvidenceDoesNotDuplicateFaultsOrCountAsAnotherFire() {
+    void repeatedFaultEvidenceKeepsReportsWithoutCountingAnotherFire() {
         apply("ALARM","{\"eventType\":\"FIRE\"}",base);
         apply("FAULT","{\"code\":\"1002001\"}",base.plusSeconds(1));
         apply("FAULT","{\"code\":\"1002001\"}",base.plusSeconds(2));
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE kind='FAULT'",Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_ingest_events WHERE kind='FAULT'",Long.class)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT occurrence_count FROM alarms",Long.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT physical_state FROM alarms",String.class)).isEqualTo("FIRE");
     }
@@ -118,7 +114,8 @@ class LegacyAlarmSessionTest {
     private void applyHik(String kind,String params,OffsetDateTime observedAt,java.math.BigDecimal battery) {
         String messageId=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO legacy_ingest_messages(id,tenant_id,ingress,vendor_platform,external_key,vendor_device_id,device_id,payload_raw,payload_sha256,payload_bytes,received_at,observed_at,state,duplicate_count) VALUES (?,'tenant','HTTP_NOTIFY','hikvision_firecloud',?,'vendor','device','{}',?,2,?,?,'NORMALIZED',0)",messageId,UUID.randomUUID().toString(),"0".repeat(64),base.plusDays(1),observedAt);
-        applier.apply(messageId,new LegacyNormalizedEvent("tenant","device","vendor","hikvision_firecloud",kind,observedAt,battery,false,List.of(new LegacyNormalizedEvent.LegacyEvent(kind,"hikvision.method",params,observedAt))));
+        String method="PARAM".equals(kind)?"HIKVISION_MONITOR":"hikvision.method";
+        applier.apply(messageId,new LegacyNormalizedEvent("tenant","device","vendor","hikvision_firecloud",kind,observedAt,battery,false,List.of(new LegacyNormalizedEvent.LegacyEvent(kind,method,params,observedAt))));
     }
     private void apply(String kind, String params, OffsetDateTime observedAt) {
         String messageId = UUID.randomUUID().toString();

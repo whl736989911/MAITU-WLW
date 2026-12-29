@@ -8,9 +8,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 final class LegacyAlarmLifecycleFixture implements AlarmLifecycle {
     private final JdbcTemplate jdbc;
     LegacyAlarmLifecycleFixture(JdbcTemplate jdbc) { this.jdbc=jdbc; }
-    @Override public String fire(String tenant,String deviceId,String name,String address,OffsetDateTime at) {
+    @Override public String fire(String tenant,String deviceId,String name,String address,OffsetDateTime at,OffsetDateTime receivedAt,boolean historyOnly) {
         String id=UUID.randomUUID().toString();
-        jdbc.update("INSERT INTO alarms(id,tenant_id,device_id,device_name,address,event_type,occurred_at,physical_state,response_state,revision,is_simulated,last_event_at) VALUES (?,?,?, ?,?,'FIRE',?,'FIRE','UNHANDLED',0,FALSE,?)",id,tenant,deviceId,name,address,at,at);
+        jdbc.update("INSERT INTO alarms(id,tenant_id,device_id,device_name,address,event_type,occurred_at,physical_state,response_state,revision,is_simulated,last_event_at,received_at,source_time_known,history_only) VALUES (?,?,?, ?,?,'FIRE',?,'FIRE','UNHANDLED',0,FALSE,?,?,?,?)",id,tenant,deviceId,name,address,at==null?receivedAt:at,at==null?receivedAt:at,receivedAt,at!=null,historyOnly);
         return id;
     }
     @Override public boolean recoverAlarm(String tenant,String deviceId,String alarmId,OffsetDateTime at) {

@@ -167,7 +167,7 @@ class ProductIntegrationTest {
             input.put("place_id",place);
             call(HttpMethod.POST,"/api/management/devices",root,"tenant-a",UUID.randomUUID().toString(),input).andExpect(status().isBadRequest());
             var actor=auth.authenticate(root);
-            var direct=new com.fireplatform.device.DeviceInputs.Register("No place","no-place","lab",place,live.get("id").asText(),null,null);
+            var direct=new com.fireplatform.device.DeviceInputs.Register("No place","no-place","lab",place,live.get("id").asText(),null,null,null,null,null);
             assertThatThrownBy(()->registrations.register(actor,"tenant-a",UUID.randomUUID().toString(),direct,"registration-placement-test","management"))
                 .isInstanceOfSatisfying(ApiError.class,e->assertThat(e.status).isEqualTo(400));
         }

@@ -41,12 +41,6 @@
 - 当前整位置移动限同单位。跨单位整体位置树移交、尚未对接的厂商操作和完整旧功能迁移继续作为总范围中的未完成项，不用本轮三个流程冒充全平台完成。
 
 
-## 分工与写入边界
-
-- 后端：backend/**，负责Maven工程、测试、SQL迁移、后端自身README。
-- 前端：frontend/**，负责npm锁文件、UI、测试和前端README。
-- Lead：根文档、scripts/**、docs/**、环境工具目录.tools/**及集成验证；不得覆盖同伴未完成代码。
-
 ## 后续切片历史账本
 
 早期P2-P8切片账本以下内容保留为历史设计/验收记录。特别是P5“受控模拟应用”、P7模拟通知、旧模板CRUD、旧模拟API及模拟夹具不代表当前入口或当前业务合同，均已退役。当前真实通用消息应用见[消息合同](<docs/generic-message-apply-contract.md>)，真实通知规则/provider见[通知合同](<docs/aliyun-notification.md>)；报警变更游标/信号现按actor可见真实发布的密集排名语义，见[HTTP合同](<docs/alarm-changes-contract.md>)与[信号合同](<docs/alarm-change-channel-contract.md>)。其余旧切片数字与出口只作对应历史版本记录，不证明当前候选或生产状态。

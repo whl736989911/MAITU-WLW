@@ -10,8 +10,15 @@ import org.springframework.web.bind.annotation.*;
 @RestController @RequestMapping("/api/management/platform-operations")
 public class PlatformOperationsController {
     private final RequestSecurity security; private final PlatformOperationsService service;
-    public PlatformOperationsController(RequestSecurity security,PlatformOperationsService service) {
-        this.security=security; this.service=service;
+    private final SystemCapacity capacity;
+    public PlatformOperationsController(RequestSecurity security,PlatformOperationsService service,SystemCapacity capacity) {
+        this.security=security; this.service=service; this.capacity=capacity;
+    }
+
+    @GetMapping("/capacity")
+    public SystemCapacity.Report capacity(HttpServletRequest request) {
+        requirePlatform(request);
+        return capacity.report();
     }
 
     @GetMapping public PlatformOperationsService.Overview overview(HttpServletRequest request) {

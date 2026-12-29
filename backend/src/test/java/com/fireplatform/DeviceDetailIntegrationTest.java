@@ -55,6 +55,46 @@ class DeviceDetailIntegrationTest {
     JsonNode page(String id,Map<String,String> q)throws Exception{return f.body(request(f.root,"tenant-a",id,"/alarms",q).andExpect(status().isOk()));}
     AlarmWorkbenchFilter filter(String response){return AlarmWorkbenchFilter.parse("",null,response,null,null,null);}
     String customer()throws Exception{var token=f.login("customer-a",IngestionIntegrationTest.INITIAL,"customer");f.call(HttpMethod.POST,"/api/auth/change-password",token,null,null,Map.of("current_password",IngestionIntegrationTest.INITIAL,"new_password",PASSWORD)).andExpect(status().isNoContent());return f.login("customer-a",PASSWORD,"customer");}
+
+    @Test void hikvisionModelNameFollowsTheActiveBindingWithoutRewritingTheSourceCode() throws Exception {
+        jdbc.update("UPDATE devices SET model='800235' WHERE id IN ('device-a','device-c')");
+        jdbc.update("INSERT INTO device_source_bindings(id,tenant_id,device_id,driver_key,source_external_id,generation,state,bound_at) VALUES ('hik-model-test','tenant-a','device-a','HIKVISION_FIRECLOUD','hik-model-external',1,'ACTIVE',?)", T);
+        try {
+            var detail=detail("device-a");
+            assertThat(detail.at("/device/model").asText()).isEqualTo("HF-FY500-G");
+            assertThat(detail.at("/device/source_model_code").asText()).isEqualTo("800235");
+            assertThat(detail("device-c").at("/device/model").asText()).isEqualTo("800235");
+            for (String audience : List.of("management", "customer")) {
+                String token=audience.equals("management")?f.root:customer();
+                var url="/api/"+audience+"/devices";
+                mvc.perform(get(url).header("Authorization","Bearer "+token).param("field","model").param("keyword","hf-fy500-g"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                    .andExpect(jsonPath("$.items[0].id").value("device-a")).andExpect(jsonPath("$.items[0].model").value("HF-FY500-G"));
+            }
+            mvc.perform(get("/api/management/devices").header("Authorization","Bearer "+f.root).param("tenant_id","tenant-a").param("sort","model"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value("device-c"))
+                .andExpect(jsonPath("$.items[1].id").value("device-a"));
+            assertThat(jdbc.queryForObject("SELECT model FROM devices WHERE id='device-a'",String.class)).isEqualTo("800235");
+            jdbc.update("UPDATE device_source_bindings SET state='RELEASED' WHERE id='hik-model-test'");
+            assertThat(detail("device-a").at("/device/model").asText()).isEqualTo("800235");
+        } finally {
+            jdbc.update("DELETE FROM device_source_bindings WHERE id='hik-model-test'");
+        }
+    }
+
+    @Test void connectivityHistoryDoesNotPromoteHeartbeatsOrInventAnOfflineDuration()throws Exception {
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('explicit-offline','tenant-a','device-a','OFFLINE','offline.scan','{}',?,?),('heartbeat-not-a-transition','tenant-a','device-a','HEARTBEAT','source.heartbeat','{}',?,?)",T,T,T.plusMinutes(2),T.plusMinutes(2));
+        var history=f.body(request(f.root,"tenant-a","device-a","/connectivity-history",Map.of()).andExpect(status().isOk()));
+        assertThat(history.get("total").asLong()).isEqualTo(1);
+        assertThat(history.at("/items/0/state").asText()).isEqualTo("OFFLINE");
+        assertThat(history.at("/items/0/duration_seconds").isNull()).isTrue();
+        var csv=request(f.root,"tenant-a","device-a","/connectivity-history/export",Map.of("state","OFFLINE"))
+            .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/csv")).andReturn().getResponse().getContentAsString();
+        assertThat(csv).contains("离线,,PLATFORM_SCAN").doesNotContain("HEARTBEAT");
+        assertThat(f.body(request(f.root,"tenant-a","device-a","/lifecycle",Map.of()).andExpect(status().isOk())).get("items").isArray()).isTrue();
+        request(f.root,"tenant-a","device-b","/connectivity-history",Map.of()).andExpect(status().isNotFound());
+        request(f.root,"tenant-a","device-b","/lifecycle",Map.of()).andExpect(status().isNotFound());
+    }
     Map<String,List<Map<String,Object>>> facts(){var result=new LinkedHashMap<String,List<Map<String,Object>>>();for(String table:List.of("devices","device_battery_threshold_overrides","device_battery_threshold_changes","alarms","device_profile_snapshots","profile_rules","device_battery_observations","device_events","alarm_trace_entries","numeric_settings","parameter_overrides","parameter_changes","products","product_versions", "device_place_history", "device_version_history", "ingestion_sources","source_bindings","active_source_bindings","raw_messages","message_previews","device_task_applications","processing_tasks","processing_attempts","notification_automation_policies","notification_automation_changes","notification_automation_intents","notification_dispatches","notification_records","notification_attempts","notification_history","audit_log","idempotency_records","identity_command_records","app_users","sessions","user_permissions","user_tenant_grants"))result.put(table,jdbc.queryForList("SELECT * FROM "+table));return result;}
     @Test void exactFourFieldsUseDbClockAndPreserveLegacyNullsWithoutAnyPrivateDirectory()throws Exception{jdbc.update("UPDATE devices SET is_simulated=TRUE,integration_state='RETIRED_SIMULATION',last_message_at=NULL,battery_percent=NULL,physical_state='UNKNOWN' WHERE id='device-a'");var before=time.now();var result=detail("device-a");var after=time.now();assertThat(result.size()).isEqualTo(4);assertThat(result.get("timezone").asText()).isEqualTo("Asia/Shanghai");assertThat(result.get("consumer").asText()).isEqualTo("CONNECTIVITY_AND_OFFLINE_EVENTS");var at=OffsetDateTime.parse(result.get("as_of").asText());assertThat(at.getOffset()).isEqualTo(ZoneOffset.UTC);assertThat(at.toInstant()).isBetween(before.toInstant(),after.toInstant());assertThat(at.getNano()%1000).isZero();var row=result.get("device");assertThat(row.get("id").asText()).isEqualTo("device-a");assertThat(row.get("physical_state").asText()).isEqualTo("UNKNOWN");assertThat(row.get("connectivity").asText()).isEqualTo("UNACTIVATED");assertThat(row.get("integration_state").asText()).isEqualTo("RETIRED_SIMULATION");for(String key:List.of("battery_percent","last_message_at","product_id","product_version_id","product_name","version_number"))assertThat(row.get(key).isNull()).isTrue();assertThat(OffsetDateTime.parse(row.at("/offline_policy/evaluated_at").asText()).toInstant()).isEqualTo(at.toInstant());assertThat(row.at("/battery_policy/status").asText()).isEqualTo("NOT_CONFIGURED");assertThat(OffsetDateTime.parse(row.at("/battery_policy/evaluated_at").asText()).toInstant()).isEqualTo(at.toInstant());assertThat(result.toString()).doesNotContain("Private note","actor_id","reason","schema","capabilities","token","notification");}
     @Test void deviceReadAloneWorksForBothAudiencesAndAlarmReadCannotReplaceIt()throws Exception{var customer=customer();jdbc.update("DELETE FROM user_permissions WHERE permission<>'device:read'");detail("device-a");request(f.root,"tenant-a","device-a","/alarms",Map.of()).andExpect(status().isForbidden());f.call(HttpMethod.GET,"/api/customer/devices/device-a",customer,null,null,null).andExpect(status().isOk());f.call(HttpMethod.GET,"/api/customer/devices/device-a/alarms",customer,null,null,null).andExpect(status().isForbidden());jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin'");jdbc.update("INSERT INTO user_permissions(user_id,permission) VALUES ('bootstrap-admin','alarm:read')");request(f.root,"tenant-a","device-a","",Map.of()).andExpect(status().isForbidden());request(f.root,"tenant-a","device-a","/alarms",Map.of()).andExpect(status().isForbidden());f.call(HttpMethod.GET,"/api/management/alarm-workbench",f.root,"tenant-a",null,null).andExpect(status().isOk());}
@@ -67,5 +107,107 @@ class DeviceDetailIntegrationTest {
     @Test void writerAfterRealDeviceProjectionBeforeMappingKeepsWholeOldSnapshot()throws Exception{var reportAt=time.now().minusMinutes(10);jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",reportAt);jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('detail-snapshot-heartbeat','tenant-a','device-a','HEARTBEAT','source.heartbeat','{}',?,?)",reportAt,reportAt);var reached=new CountDownLatch(1);var committed=new CountDownLatch(1);observed.onDevice=()->{reached.countDown();try{if(!committed.await(10,TimeUnit.SECONDS))throw new AssertionError("Writer did not commit");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}};try(var pool=Executors.newSingleThreadExecutor()){var reading=pool.submit(()->devices.detail("bootstrap-admin", "tenant-a", "device-a"));assertThat(reached.await(10,TimeUnit.SECONDS)).isTrue();try{new TransactionTemplate(new DataSourceTransactionManager(observed)).executeWithoutResult(s->{jdbc.update("UPDATE devices SET name='Committed live name',revision=revision+1 WHERE id='device-a'");jdbc.update("UPDATE numeric_settings SET setting_value=1,revision=revision+1 WHERE setting_key='offline_threshold_minutes'");});}finally{committed.countDown();}var old=reading.get(10,TimeUnit.SECONDS);assertThat(old.device().name()).isEqualTo("Same current name");assertThat(old.device().offlinePolicy().value()).isEqualTo(2880);assertThat(old.device().connectivity()).isEqualTo("ONLINE");}var fresh=devices.detail("bootstrap-admin", "tenant-a", "device-a");assertThat(fresh.device().name()).isEqualTo("Committed live name");assertThat(fresh.device().offlinePolicy().value()).isEqualTo(1);assertThat(fresh.device().connectivity()).isEqualTo("OFFLINE");}
     @Test void realReviewBetweenDeviceAggregateAndPageKeepsCountersAndRowsCoherent()throws Exception{var reached=new CountDownLatch(1);var committed=new CountDownLatch(1);observed.onPage=()->{reached.countDown();try{if(!committed.await(10,TimeUnit.SECONDS))throw new AssertionError("Review did not commit");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}};try(var pool=Executors.newSingleThreadExecutor()){var reading=pool.submit(()->alarms.device("bootstrap-admin", "tenant-a", "device-a",1,100,filter("UNHANDLED")));assertThat(reached.await(10,TimeUnit.SECONDS)).isTrue();try{f.call(HttpMethod.POST,"/api/management/alarms/alarm-a0/review",f.root,"tenant-a","detail-review",Map.of("expected_revision",0,"conclusion","TRUE_FIRE","remark","Explicit review")).andExpect(status().isOk());}finally{committed.countDown();}var old=reading.get(10,TimeUnit.SECONDS);assertThat(old.total()).isEqualTo(2);assertThat(old.items()).hasSize(2);assertThat(old.metrics().unhandled()).isEqualTo(2);assertThat(old.items()).allMatch(a->a.deviceId().equals("device-a")&&a.responseState().equals("UNHANDLED"));}assertThat(alarms.device("bootstrap-admin", "tenant-a", "device-a",1,100,filter("UNHANDLED")).total()).isEqualTo(1);}
     @Test void outerReadCommittedOrWritableRrIsRejectedInsteadOfPretendingToUpgrade(){for(int isolation:new int[]{TransactionDefinition.ISOLATION_READ_COMMITTED,TransactionDefinition.ISOLATION_REPEATABLE_READ}){var tx=new TransactionTemplate(new DataSourceTransactionManager(observed));tx.setReadOnly(isolation==TransactionDefinition.ISOLATION_READ_COMMITTED);tx.setIsolationLevel(isolation);assertThatThrownBy(()->tx.execute(s->devices.detail("bootstrap-admin", "tenant-a", "device-a"))).isInstanceOfSatisfying(ApiError.class,e->assertThat(e.code).isEqualTo("TRANSACTION_ISOLATION_REQUIRED"));assertThatThrownBy(()->tx.execute(s->alarms.device("bootstrap-admin", "tenant-a", "device-a",1,20,filter(null)))).isInstanceOf(ApiError.class);}assertThatThrownBy(transactions::repeatableReadOnly).isInstanceOf(ApiError.class);}
-    @Test void successfulReadsWriteNothingAndRejectedRequestsRetainSeparateDeniedAudit()throws Exception{var before=facts();for(int i=0;i<2;i++){detail("device-a");page("device-a",Map.of("size","1","page","20"));}assertThat(facts()).isEqualTo(before);long audit=jdbc.queryForObject("SELECT COUNT(*) FROM audit_log",Long.class);long denied=jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE outcome='DENIED'",Long.class);request(f.root,"tenant-a","device-b","",Map.of()).andExpect(status().isNotFound());assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log",Long.class)).isEqualTo(audit+1);assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE outcome='DENIED'",Long.class)).isEqualTo(denied+1);for(String suffix:List.of("","/alarms"))request(f.root,"tenant-a","device-a",suffix,Map.of("device_id","device-b")).andExpect(status().isBadRequest());mvc.perform(get("/api/management/devices/device-a/alarms").header("Authorization","Bearer "+f.root).header("X-Tenant-Id","tenant-a").param("size","1","2")).andExpect(status().isBadRequest());request(f.root,"tenant-a","device-a","/alarms",Map.of("occurred_from","2026-10-22T00:00")).andExpect(status().isBadRequest());request(f.root,"tenant-a","device-a","/alarms",Map.of("page","0")).andExpect(status().isBadRequest());f.call(HttpMethod.GET,"/api/auth/me",f.root,null,null,null).andExpect(status().isOk());}
+    @Test void successfulReadsWriteNothingAndRejectedRequestsRetainSeparateDeniedAudit()throws Exception{var before=facts();for(int i=0;i<2;i++){detail("device-a");page("device-a",Map.of("size","1","page","20"));}assertThat(facts()).isEqualTo(before);long audit=jdbc.queryForObject("SELECT COUNT(*) FROM audit_log",Long.class);long denied=jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE outcome='DENIED'",Long.class);request(f.root,"tenant-a","device-b","",Map.of()).andExpect(status().isNotFound());assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log",Long.class)).isEqualTo(audit+1);assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE outcome='DENIED'",Long.class)).isEqualTo(denied+1);for(String suffix:List.of("","/alarms"))request(f.root,"tenant-a","device-a",suffix,Map.of("device_id","device-b")).andExpect(status().isBadRequest());mvc.perform(get("/api/management/devices/device-a/alarms").header("Authorization","Bearer "+f.root).header("X-Tenant-Id","tenant-a").param("size","1","2")).andExpect(status().isBadRequest());request(f.root,"tenant-a","device-a","/alarms",Map.of("occurred_from","2026-10-22T00:00")).andExpect(status().isBadRequest());request(f.root,"tenant-a","device-a","/alarms",Map.of("page","0")).andExpect(status().isBadRequest());        f.call(HttpMethod.GET,"/api/auth/me",f.root,null,null,null).andExpect(status().isOk());}
+
+    LocalDate assetToday(){return time.now().atZoneSameInstant(ZoneId.of("Asia/Shanghai")).toLocalDate();}
+    long deviceRevision(String id)throws Exception{return detail(id).at("/device/revision").asLong();}
+    Map<String,Object> assetChange(String action,long revision,long deviceRevision,LocalDate installedOn,String installer,int intervalDays,LocalDate expiresOn,String note){var body=new HashMap<String,Object>();body.put("action",action);body.put("revision",revision);body.put("device_revision",deviceRevision);body.put("installed_on",installedOn.toString());body.put("installer",installer);body.put("interval_days",intervalDays);body.put("expires_on",expiresOn.toString());body.put("note",note);return body;}
+    ResultActions assetWrite(String device,String key,Map<String,Object> body)throws Exception{return f.call(HttpMethod.POST,"/api/management/devices/"+device+"/service-history",f.root,"tenant-a",key,body);}
+    JsonNode assetHistory(String device)throws Exception{return f.body(f.call(HttpMethod.GET,"/api/management/devices/"+device+"/service-history",f.root,"tenant-a",null,null).andExpect(status().isOk()));}
+
+    @Test void assetAcceptanceRequiresNewPostInstallReportAndRepairCompletionNeedsFreshEvidence()throws Exception {
+        var today=assetToday();var revision=deviceRevision("device-a");var installed=today.minusDays(10);var expires=today.plusDays(60);
+        var created=f.body(assetWrite("device-a",UUID.randomUUID().toString(),assetChange("INSTALL",0,revision,installed,"  Tech One  ",30,expires,"Installed at the site")).andExpect(status().isOk()));
+        assertThat(created.get("revision").asLong()).isEqualTo(1);
+        assertThat(created.get("action").asText()).isEqualTo("INSTALL");
+        assertThat(created.get("phase").asText()).isEqualTo("PENDING");
+        assertThat(created.get("installer").asText()).isEqualTo("Tech One");
+        assertThat(LocalDate.parse(created.get("next_check").asText())).isEqualTo(installed.plusDays(30));
+        assertThat(created.get("accepted_report").isNull()).isTrue();
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+        var accept=assetChange("ACCEPT",1,revision,installed,"Tech One",30,expires,"Accepted after the report");
+        jdbc.update("UPDATE devices SET last_message_at=NULL WHERE id='device-a'");
+        assetWrite("device-a",UUID.randomUUID().toString(),accept).andExpect(status().isBadRequest());
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+        var beforeInstall=installed.minusDays(2).atTime(12,0).atZone(ZoneId.of("Asia/Shanghai")).toOffsetDateTime();
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",beforeInstall);
+        assetWrite("device-a",UUID.randomUUID().toString(),accept).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",time.now().plusMinutes(5));
+        assetWrite("device-a",UUID.randomUUID().toString(),accept).andExpect(status().isBadRequest());
+        var evidence=time.now().minusMinutes(2);
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",evidence);
+        var accepted=f.body(assetWrite("device-a",UUID.randomUUID().toString(),accept).andExpect(status().isOk()));
+        assertThat(accepted.get("revision").asLong()).isEqualTo(2);
+        assertThat(accepted.get("phase").asText()).isEqualTo("ACTIVE");
+        assertThat(OffsetDateTime.parse(accepted.get("accepted_report").asText()).toInstant()).isBetween(evidence.minusSeconds(1).toInstant(),evidence.plusSeconds(1).toInstant());
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("ACCEPT",2,revision,installed,"Tech One",30,expires,"Duplicate acceptance")).andExpect(status().isBadRequest());
+        var repair=f.body(assetWrite("device-a",UUID.randomUUID().toString(),assetChange("REPAIR",2,revision,installed,"Tech One",30,expires,"Repair started")).andExpect(status().isOk()));
+        assertThat(repair.get("phase").asText()).isEqualTo("REPAIR");
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",time.now().minusSeconds(1));
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("ACCEPT",3,revision,installed,"Tech One",30,expires,"Cannot accept while repairing")).andExpect(status().isBadRequest());
+        var completed=f.body(assetWrite("device-a",UUID.randomUUID().toString(),assetChange("SERVICE",3,revision,installed,"Tech One",30,expires,"Repair completed")).andExpect(status().isOk()));
+        assertThat(completed.get("phase").asText()).isEqualTo("PENDING");
+        assertThat(LocalDate.parse(completed.get("next_check").asText())).isEqualTo(today.plusDays(30));
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",evidence);
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("ACCEPT",4,revision,installed,"Tech One",30,expires,"Old evidence cannot be reused")).andExpect(status().isBadRequest());
+        var postRepair=time.now();
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",postRepair);
+        var reaccepted=f.body(assetWrite("device-a",UUID.randomUUID().toString(),assetChange("ACCEPT",4,revision,installed,"Tech One",30,expires,"New evidence after repair")).andExpect(status().isOk()));
+        assertThat(reaccepted.get("revision").asLong()).isEqualTo(5);
+        assertThat(reaccepted.get("phase").asText()).isEqualTo("ACTIVE");
+        assertThat(OffsetDateTime.parse(reaccepted.get("accepted_report").asText()).toInstant()).isBetween(postRepair.minusSeconds(1).toInstant(),postRepair.plusSeconds(1).toInstant());
+        var history=assetHistory("device-a");
+        assertThat(history.size()).isEqualTo(5);
+        assertThat(history.findValuesAsText("action")).containsExactly("ACCEPT","SERVICE","REPAIR","ACCEPT","INSTALL");
+        assertThat(history.findValuesAsText("phase")).containsExactly("ACTIVE","PENDING","REPAIR","ACTIVE","PENDING");
+        assertThat(deviceRevision("device-a")).isEqualTo(revision);
+    }
+
+    @Test void assetServiceHistoryReplayCasTenantAndPermissionsStayExplicit()throws Exception {
+        var today=assetToday();var revision=deviceRevision("device-a");
+        var install=assetChange("INSTALL",0,revision,today.minusDays(3),"Installer",30,today.plusDays(30),"One installation");
+        String key="asset-install-once";
+        var created=f.body(assetWrite("device-a",key,install).andExpect(status().isOk()));
+        var replay=f.body(assetWrite("device-a",key,install).andExpect(status().isOk()));
+        assertThat(replay).isEqualTo(created);
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+        var changed=new HashMap<>(install);changed.put("note","Different note under the same key");
+        assetWrite("device-a",key,changed).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("INSTALL",0,revision,today.minusDays(3),"Installer",30,today.plusDays(30),"Stale history revision")).andExpect(status().isConflict());
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+        jdbc.update("UPDATE devices SET revision=revision+1 WHERE id='device-a'");
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("SERVICE",1,revision,today.minusDays(3),"Installer",30,today.plusDays(30),"Stale device revision")).andExpect(status().isConflict());
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+        assertThat(f.body(f.call(HttpMethod.GET,"/api/management/devices/device-b/service-history",f.root,"tenant-b",null,null).andExpect(status().isOk())).size()).isZero();
+        assetWrite("device-b",UUID.randomUUID().toString(),assetChange("INSTALL",0,0,today.minusDays(3),"Installer",30,today.plusDays(30),"Cross tenant write")).andExpect(status().isNotFound());
+        f.call(HttpMethod.GET,"/api/management/devices/device-a/service-history",f.root,null,null,null).andExpect(status().isBadRequest());
+        f.call(HttpMethod.GET,"/api/management/devices/missing/service-history",f.root,"tenant-a",null,null).andExpect(status().isNotFound());
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='maintenance:read'");
+        f.call(HttpMethod.GET,"/api/management/devices/device-a/service-history",f.root,"tenant-a",null,null).andExpect(status().isForbidden());
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("SERVICE",1,revision,today.minusDays(3),"Installer",30,today.plusDays(30),"Missing maintenance read")).andExpect(status().isForbidden());
+        jdbc.update("INSERT INTO user_permissions(user_id,permission) VALUES ('bootstrap-admin','maintenance:read')");
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='maintenance:write'");
+        f.call(HttpMethod.GET,"/api/management/devices/device-a/service-history",f.root,"tenant-a",null,null).andExpect(status().isOk());
+        assetWrite("device-a",UUID.randomUUID().toString(),assetChange("SERVICE",1,revision,today.minusDays(3),"Installer",30,today.plusDays(30),"Missing maintenance write")).andExpect(status().isForbidden());
+        assertThat(assetHistory("device-a").size()).isEqualTo(1);
+    }
+
+    @Test void assetAttentionUsesCurrentClockForDueAndExpiredAndHidesMaintenanceWithoutPermission()throws Exception {
+        var today=assetToday();var report=time.now().minusHours(1);
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id IN ('device-a','device-c')",report);
+        f.body(assetWrite("device-a",UUID.randomUUID().toString(),assetChange("INSTALL",0,deviceRevision("device-a"),today.minusDays(20),"Installer",1,today.plusDays(100),"Due maintenance")).andExpect(status().isOk()));
+        f.body(assetWrite("device-c",UUID.randomUUID().toString(),assetChange("INSTALL",0,deviceRevision("device-c"),today.minusDays(10),"Installer",100,today.minusDays(1),"Expired lifetime")).andExpect(status().isOk()));
+        var attention=f.body(f.call(HttpMethod.GET,"/api/management/asset-attention",f.root,"tenant-a",null,null).andExpect(status().isOk()));
+        assertThat(attention.get("total").asLong()).isEqualTo(2);
+        assertThat(attention.at("/items/0/id").asText()).isEqualTo("device-c");
+        assertThat(attention.at("/items/0/reason").asText()).isEqualTo("EXPIRED");
+        assertThat(LocalDate.parse(attention.at("/items/0/expires_on").asText())).isEqualTo(today.minusDays(1));
+        assertThat(attention.at("/items/1/id").asText()).isEqualTo("device-a");
+        assertThat(attention.at("/items/1/reason").asText()).isEqualTo("DUE");
+        assertThat(LocalDate.parse(attention.at("/items/1/next_check").asText())).isEqualTo(today.minusDays(19));
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='maintenance:read'");
+        var hidden=f.body(f.call(HttpMethod.GET,"/api/management/asset-attention",f.root,"tenant-a",null,null).andExpect(status().isOk()));
+        assertThat(hidden.get("total").asLong()).isZero();
+        f.call(HttpMethod.GET,"/api/management/devices/device-a/service-history",f.root,"tenant-a",null,null).andExpect(status().isForbidden());
+    }
 }

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>消防物联 · 管理工作台演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3f6;color:#172f40;font:15px/1.55 'Microsoft YaHei',system-ui,sans-serif;font-variant-numeric:tabular-nums}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;background:white;border:1px solid #c9d5dd;border-radius:6px;padding:8px 15px;min-height:40px;font-weight:600}button:hover{background:#f0faf8;border-color:#167b72}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #138ddd;outline-offset:2px}button:disabled{opacity:.5;cursor:not-allowed}button.primary{background:#006c60;color:white;border-color:transparent}button.primary:hover{background:#005448}button.link{color:#006c60;background:none;padding:4px;border:0}h1,h2,h3,p{margin:0}h1{font-size:25px}h2{font-size:21px}h3{font-size:16px}small,.sub{font-size:14px;color:#526879}.row,header,nav,.brand{display:flex;align-items:center;gap:14px}.row{justify-content:space-between;flex-wrap:wrap}header{background:#102f40;color:white;padding:0 max(24px,calc(50% - 600px));gap:48px}.brand{gap:10px;font-size:19px;letter-spacing:1px;font-weight:bold}svg{display:block;flex:none}nav{gap:5px}header button{border:0;border-radius:0;background:transparent;color:#c5d5df;padding:18px 20px;box-shadow:inset 0 -3px transparent}header button[aria-pressed=true]{color:white;background:#204457;box-shadow:inset 0 -3px #56dbbf}header button:hover{background:#244858;color:white}header .tag{margin-left:auto;color:#adc5d2;font-size:13px}main,footer{max-width:1248px;margin:auto;padding:0 24px}.title{padding:26px 0 20px}.title .sub{margin-top:4px}.panel{background:white;border:1px solid #d9e2e7;border-radius:10px;overflow:hidden}.layout{display:grid;grid-template-columns:minmax(240px,26%) 1fr;gap:18px;align-items:start}.aside-head{padding:20px}input,textarea,select{display:block;background:white;width:100%;min-height:44px;border:1px solid #b8c8d3;border-radius:6px;padding:9px 11px;margin:7px 0}textarea{resize:vertical}label{display:block;font-weight:600;margin:17px 0}label>*{font-weight:400}.spot{text-align:left;border:none;border-top:1px solid #e4ebef;border-radius:0;display:block;width:100%;padding:19px 20px}.spot[aria-pressed=true]{background:#e4f4f1;box-shadow:inset 4px 0 #007b6a;color:#005d54}.spot small{display:block;margin-top:6px;font-weight:400}.pad{padding:24px}.strip{display:flex;gap:14px;align-items:center;padding:15px 16px;background:#fff2ee;border-left:4px solid #c43a28;border-radius:4px;margin:20px 0;color:#9f2d1d}.strip div{flex:1}.strip small{display:block;color:inherit}.strip.done{background:#edf6f5;color:#075e54;border-color:#088272}.muted{color:#536979}.hot{color:#b23224}.amber{color:#955309}.count{color:#006c60;font-size:22px}.section{margin:22px 0 12px}.device{display:grid;grid-template-columns:1.1fr 1.1fr 1fr 1.1fr;align-items:center;gap:8px;padding:14px;border-bottom:1px solid #e2eaef}.head{font-size:13px;color:#536878;background:#f4f7f9;padding-block:9px;border-radius:5px}.id{font-family:Consolas,monospace;font-weight:bold;font-size:16px}.history{margin:18px 0 0 6px;padding:0;list-style:none}.history li{position:relative;display:grid;grid-template-columns:116px auto;gap:14px;padding:0 0 18px 20px;border-left:1px solid #cdd9de}.history li:last-child{border-left-color:transparent;padding-bottom:0}.history li:before{content:'';position:absolute;width:9px;height:9px;border-radius:50%;top:7px;left:-5px;background:#758a99;box-shadow:0 0 0 3px white}.history li:first-child:before{background:#007769}.history time{font-size:14px;color:#536878}.mobile{max-width:500px;margin:auto}.duty{max-width:760px;margin:auto}.box{background:#f3f7f9;padding:16px;border-radius:6px;margin:16px 0}.box p+p{margin-top:6px}.full{width:100%;min-height:48px}.warn{color:#a52d21;margin:8px 0}.mark{font-size:12px;letter-spacing:1px;color:#607683;font-weight:600}.divider{border:0;border-top:1px solid #dde6eb;margin:22px 0}footer{padding-top:20px;padding-bottom:25px}dialog{color:inherit;border:0;border-radius:12px;width:min(440px,92vw);padding:25px}dialog::backdrop{background:#102f4080}dialog .row{justify-content:flex-end;margin-top:20px}#notes{overflow-wrap:anywhere;white-space:pre-wrap}#notice{margin:12px auto;color:#9f2d1d;max-width:900px}#notice:empty{display:none}
+@media(max-width:900px){header{gap:16px}header button{padding-inline:10px}.layout{grid-template-columns:220px minmax(0,1fr)}.pad{padding:18px}.device{padding-inline:6px;font-size:14px}.strip{flex-wrap:wrap}.strip div{min-width:185px}}
+@media(max-width:750px){header{flex-wrap:wrap;padding:14px 14px 0;gap:8px}.brand{font-size:17px}nav{order:3;width:100%}header button{flex:1;padding:11px 3px}main,footer{padding-inline:12px}.title{padding:17px 2px 14px}h1{font-size:22px}.layout{grid-template-columns:1fr;gap:12px}.aside-head{padding:12px}.aside-head input{margin-bottom:0}.spot{padding:11px 14px}.spot small{margin-top:2px}.pad{padding:16px}.device{grid-template-columns:1fr 1fr}.device.head{display:none}.device span:nth-child(even){text-align:right}.device span:nth-child(3)::before{content:'通信 · ';color:#536878}.history li{grid-template-columns:1fr;gap:2px}.strip{gap:8px;padding:12px}button{min-height:44px}input,select,textarea{font-size:16px}}
+</style>
+<link rel="stylesheet" href="comparison.css">
+<link rel="stylesheet" href="workspace.css">
+<link rel="stylesheet" href="device-groups.css">
+<link rel="stylesheet" href="alarm-desk.css">
+<link rel="stylesheet" href="organization.css">
+<link rel="stylesheet" href="accounts.css">
+<link rel="stylesheet" href="contacts.css">
+<link rel="stylesheet" href="credits.css">
+<link rel="stylesheet" href="maintenance.css">
+<link rel="stylesheet" href="technology.css">
+<link rel="stylesheet" href="analysis.css">
+</head>
+<body>
+<header>
+ <div class="brand"><svg width="26" height="30" viewBox="0 0 26 30" fill="none" aria-hidden="true"><path d="M13 2 24 6v8q0 8-11 14Q2 22 2 14V6Z" stroke="#71e0c8" stroke-width="2"/><path d="m5 15 5 0 3-6 3 11 2-5h4" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>消防物联</div>
+ <nav aria-label="演示视角"><button data-view="office">管理端</button><button data-view="field">H5 维护</button><button data-view="duty">物业值班</button></nav>
+ <div class="tag">交互原型 · 虚构数据</div>
+</header>
+<main>
+ <p id="notice" role="alert"></p>
+ <div id="compare" hidden>
+  <div class="context"><a href="#home">← 返回工作台</a><h1>安装点档案对照</h1><small>青川街道 / 淞泽七区 · 东西侧楼道交接样例</small></div>
+  <div class="modes" role="group" aria-label="管理端方案">
+   <button data-mode="A"><b>A</b> 资产工作台</button>
+   <button data-mode="B"><b>B</b> 运行监控</button>
+   <button data-mode="C"><b>C</b> 点位手册</button>
+  </div>
+ </div>
+ <div id="screen"></div>
+</main>
+<footer class="row"><small>仅本机演示 · 不发送通知，不操作真实设备</small><button id="reset">重置样例</button></footer>
+<dialog id="confirm" aria-labelledby="prompt"><h2 id="prompt"></h2><div id="summary" class="box"></div><div class="row"><button id="cancel" autofocus>取消</button><button class="primary" id="accept">确定</button></div></dialog>
+<dialog id="popup" aria-labelledby="popupTitle">
+ <div class="row"><h2 id="popupTitle"></h2><form method="dialog"><button>关闭</button></form></div>
+ <div id="popupBody"></div>
+</dialog>
+<script src="sample.js"></script>
+<script src="workspace.js"></script>
+<script src="assets.js"></script>
+<script src="ledger.js"></script>
+<script src="directory.js"></script>
+<script src="device-groups.js"></script>
+<script src="organization.js"></script>
+<script src="accounts.js"></script>
+<script src="contacts.js"></script>
+<script src="credits.js"></script>
+<script src="choices.js"></script>
+<script src="maintenance.js"></script>
+<script src="technology.js"></script>
+<script src="analysis.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const key = 'iot-refactoring-handoff-v1';
+const screenBox = $('screen');
+const locationName = '淞泽七区 · 61 幢 2 单元';
+let state = {}, view = 'office', point = '西侧', query = '', saveAction;
+const conclusions = ['火警','测试','做饭','灰尘','烧纸','其他'];
+const options = items => items.map(item => `<option>${item}</option>`).join('');
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key)) || {};
+    state = {registry:saved.registry, fires:saved.fires, organization:saved.organization,
+      credits:saved.credits,care:saved.care,choices:saved.choices,tech:saved.tech};
+    Organization.sync();
+    state.accounts=Accounts.load(saved.accounts);
+    state.contacts=Contacts.load(saved.contacts);
+    state.deviceGroups=DeviceGroups.load(saved.deviceGroups);
+    state.clockMin=saved.clockMin||485;
+    if (conclusions.includes(saved.review)) {
+      state.reviewer = saved.reviewer==='管理端'?'管理端':'物业';
+      state.review = saved.review;
+      state.reviewMin=saved.reviewMin||483;
+      state.remark = saved.remark;
+      state.beforeSwap = saved.beforeSwap === true;
+    }
+    if (typeof saved.swap?.reason==='string' && saved.swap.reason) {
+      state.swap = {reason:saved.swap.reason, note:saved.swap.note, id:saved.swap.id||spare.id};
+      if(!state.registry)state.registry=Ledger.originalSwap(state.swap);
+    }
+  }
+  catch { $('notice').textContent = '本机存储不可用，刷新后演示进度会丢失。'; }
+}
+function save(change) {
+  $('notice').textContent='';
+  if(change){
+    let minute=state.clockMin||485;
+    if(!change.fires)minute++;
+    if(change.review)change.reviewMin=minute;
+    if(change.fires){
+      for(const group of change.fires){
+        minute=Math.max(minute,group.reports.at(-1)?.timeMin||0,group.reviews.at(-1)?.timeMin||0,group.recoveredMin||0);
+      }
+    }
+    change.clockMin=minute;
+  }
+  else {AlarmDesk.resetLocal();Analysis.reset();Technology.reset();Maintenance.reset();}
+  state = change ? {...state, ...change} : {};
+  if(!change){Organization.sync();state.contacts=Contacts.load();state.accounts=Accounts.load();}
+  try { if (change) localStorage.setItem(key, JSON.stringify(state)); else localStorage.removeItem(key); }
+  catch { $('notice').textContent = '未能保存到本机，刷新后演示进度会丢失。'; }
+  render();
+}
+function confirmAction(title, text, action) {
+  $('prompt').textContent = title;
+  $('summary').textContent = text;
+  saveAction = action;
+  $('confirm').showModal();
+}
+$('cancel').onclick = () => $('confirm').close();
+$('accept').onclick = () => { $('confirm').close(); saveAction(); };
+$('reset').onclick = () => confirmAction('重置这次演示？','清除本机样例的所有变更，包括账号授权、位置、联系人、充值、分组、设备和警情。回到全部范围，保留个人布局。',() => { view='office';point='西侧';query='';resetWorkspace();save(null); });
+function openView(next) {view=next;render(); window.scrollTo(0,0);}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => openView(b.dataset.view));
+const title = (name,desc) => `<div class="title"><h1>${name}</h1><p class="sub">${desc}</p></div>`;
+function alarm(action=false) {
+  return `<div class="strip ${state.review?'done':''}"><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 2 21h20L12 3ZM12 9v5m0 2v2" stroke-linejoin="round"/></svg><div><strong>火警 · ${state.review?'已复核 · '+state.review:'待复核'}</strong><small>06-01 08:00 · W-0427　<span>未收到恢复信号</span></small></div>${action?'<button id="toDuty">查看警情</button>':''}</div>`;
+}
+function devices(west) {
+  const rows = Ledger.used(west?'west':'east').map(d=>[d.id,d.type,d.status,d.fault||(!d.last?'未知':'未见异常')]);
+  if(!rows.length)return '<p class="sub">当前没有在用设备</p>';
+  return `<div class="device head"><span>设备编号</span><span>设备类型</span><span>通信情况</span><span>当前异常</span></div>` + rows.map(([id,model,signal,fault])=>`<div class="device"><span class="id">${id}</span><span>${model}</span><span>${signal}</span><span class="${fault==='低电量'?'amber':''}">${fault}</span></div>`).join('');
+}
+function showPoints() {
+  const address=side=>Ledger.label(Ledger.site(side==='西侧'?'west':'east'));
+  const matches = ['西侧','东侧'].filter(side=>address(side).includes(query.trim()));
+  if(!matches.includes(point)) point=matches[0] || '西侧';
+  $('points').innerHTML=matches.map(side=>`<button class="spot" aria-pressed="${side===point}"><span class="row">${address(side)} ${side==='西侧'&&!state.review?'<span class="hot">待复核 1</span>':''}</span><small>${Ledger.used(side==='西侧'?'west':'east').length} 台在用</small></button>`).join('');
+  $('points').querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{point=matches[i];showPoints();$('points').children[i].focus();});
+  if(!matches.length){ $('detail').innerHTML='<h2>没有匹配的安装点</h2><p class="sub">试试「西侧」或「东侧」。</p><button class="link" id="clear">清除筛选</button>'; $('clear').onclick=()=>{query='';$('filter').value='';showPoints();};return; }
+  const west=point==='西侧';
+  const events=siteEvents(west?'west':'east');
+  $('detail').innerHTML=`
+    <div class="identity row">
+      <div><p class="mark">安装点 ${west?'west':'east'}</p><h2>${address(point)}</h2></div>
+      <div><b class="count">${Ledger.used(west?'west':'east').length}</b> 台在用</div>
+    </div>
+    ${west?alarm(true):'<a href="#watch">前往报警管理查看警情 →</a>'}
+    <section class="inventory">
+      <div class="row section">
+        <h3>在用设备</h3>
+        ${west?`<button class="link" id="toField">${state.swap?'查看换机结果':'演示现场换机'} →</button>`:''}
+      </div>
+      <div class="connection">当前安装关系示意</div>
+      <div class="equipment">${devices(west)}</div>
+    </section>
+    <section class="journal">
+      <div class="row section"><h3>点位履历</h3><small>${events.length} 条 · 从新到旧</small></div>
+      ${historyList(events)}
+    </section>`;
+  if(west){$('toDuty').onclick=()=>openView('duty');$('toField').onclick=()=>openView('field');}
+}
+function comparison(){
+  screenBox.innerHTML=`<div class="layout"><aside class="panel"><div class="aside-head"><h3>安装位置</h3><input type="search" id="filter" aria-label="筛选安装位置" placeholder="搜索楼幢、单元或方位"></div><div id="points"></div></aside><section id="detail" class="panel pad" aria-label="安装点详情"></section></div>`;
+  $('filter').value=query;
+  $('filter').oninput=e=>{query=e.target.value;showPoints();};showPoints();
+}
+function field(){
+  const local=Ledger.used('west'),reasons=swapReasons();
+  screenBox.innerHTML=`<div class="mobile">${title('现场维护',escapeHtml(Ledger.label(Ledger.site('west'))))}
+    ${local.length?`<section class="panel pad fieldTasks"><h2>本站在用设备</h2>${local.map(d=>`<div class="row"><div><b>${d.id} · ${d.type}</b><small>${[d.status,d.fault].filter(Boolean).join(' · ')}</small></div><button data-care-id="${d.id}" aria-label="登记 ${d.id} 维护">登记维护</button></div>`).join('')}</section>`:''}
+    <section id="field" class="panel pad section"></section></div>`;
+  screenBox.querySelectorAll('[data-care-id]').forEach(b=>b.onclick=()=>Maintenance.open(Ledger.find(b.dataset.careId)));
+  if(state.swap){
+    $('field').innerHTML=`<h2>换机完成</h2><div class="box"><p>当次原机 W-0427 → 本单位归档</p><p>备机 ${state.swap.id} → 原安装点</p><p>更换原因：${escapeHtml(state.swap.reason)}</p><p id="notes"></p></div><h3>当前在用 · ${local.length} 台</h3>${devices(true)}${alarm()}<button class="primary full" id="handoff">切换至物业值班</button>`;
+    $('notes').textContent=state.swap.note; $('handoff').onclick=()=>openView('duty');return;
+  }
+  const original=Ledger.find(oldDetector.id);
+  if(original.point!=='west'){
+    $('field').innerHTML=`<h2>W-0427 已不在原点</h2><p>不能按原安装关系换机。请在管理端核对档案。</p>${alarm()}`;
+    return;
+  }
+  $('field').innerHTML=`<h2>原点换机 · W-0427</h2>${alarm()}<p class="sub">当前维护账号无复核权。换机不关闭旧警情。</p><form id="replace"><label>本单位备机编号<input id="serial" required placeholder="输入完整设备编号" autocomplete="off" autocapitalize="characters"></label><small>演示编号 H-2401；可先试在用设备 E-0316。</small><label>更换原因<select id="reason">${options(reasons)}</select></label><label>备注（选填）<textarea id="note" rows="2" maxlength="160"></textarea></label><p class="warn" role="alert" id="error"></p><button class="primary full">核对换机信息</button></form>`;
+  $('replace').onsubmit=e=>{
+    e.preventDefault();
+    const next=Ledger.available(original,$('serial').value);
+    if(!next){ $('error').textContent='未匹配到本单位可用备机，请核对完整编号。'; $('serial').focus();return; }
+    $('error').textContent='';
+    Ledger.replace(original,next,$('reason').value,$('note').value.trim());
+  };
+}
+function duty(){
+  if(Organization.disabled(areas[0].unit)){
+    screenBox.innerHTML='<div class="duty panel pad">该单位的用户端访问已停用。</div>';return;
+  }
+  screenBox.innerHTML=`<div class="duty">${title('物业值班','交接样例：W-0427 原警情　/　待复核 '+(state.review?0:1)+' 组')}<section class="panel pad"><h2>${locationName} · 西侧楼道</h2>${alarm()}<p>事发设备 <b class="id">W-0427</b> · 原始火警 1 条</p><p class="sub">${state.swap?'换机前发生的警情，复核仍归原安装点。':'复核结论只针对这组火警，不改变设备物理状态。'}</p>${state.review?`<div class="box"><strong>复核记录 · ${state.reviewer}</strong><p id="notes"></p></div>`:`<form id="review"><label>复核结论<select required id="result"><option value="">请选择结论</option>${options(conclusions)}</select></label><label><span id="remarkLabel">备注（选填）</span><textarea id="remark" rows="2" maxlength="160"></textarea></label><button class="primary">提交复核</button></form>`}<hr class="divider"><h3 class="section">本站点当前在用设备</h3>${devices(true)}</section></div>`;
+  if(state.review){$('notes').textContent=state.remark||'未填写备注';return;}
+  $('result').onchange=()=>{ const other=$('result').value==='其他';$('remark').required=other;$('remarkLabel').textContent=other?'备注（必填）':'备注（选填）';$('remark').setCustomValidity(''); };
+  $('remark').oninput=()=>$('remark').setCustomValidity('');
+  $('review').onsubmit=e=>{e.preventDefault();const remark=$('remark').value.trim(); if($('remark').required&&!remark){$('remark').setCustomValidity('请说明其他原因');$('remark').reportValidity();return;}
+    save({review:$('result').value,remark,beforeSwap:!state.swap,reviewer:'物业'});};
+}
+const modes = document.querySelectorAll('[data-mode]');
+function applyMode() {
+  const selected = location.hash.slice(1);
+  const choice = Array.from(modes).find(button => button.dataset.mode === selected) || modes[0];
+  modes.forEach(button => button.setAttribute('aria-pressed',String(button===choice)));
+  const admin=view==='office';
+  document.body.classList.toggle('workspace',admin&&!comparing());
+  if(admin) document.body.dataset.layout=comparing()?choice.dataset.mode:route()==='watch'?'B':'office';
+  else delete document.body.dataset.layout;
+}
+modes.forEach(button=>button.onclick=()=>{ location.hash=button.dataset.mode; });
+history.scrollRestoration='manual';
+window.addEventListener('hashchange',e=>{
+  const previous=new URL(e.oldURL).hash.slice(1);
+  if(view==='office'&&comparing()&&['A','B','C'].includes(previous)){applyMode();return;}
+  if(previous==='devices')returnScroll=window.scrollY;
+  $('popup').close();$('confirm').close();
+  view='office';render();
+  window.scrollTo(0,route()==='devices'?returnScroll:0);
+});
+function render(){
+  Organization.sync();
+  document.querySelectorAll('header nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));
+  $('compare').hidden = view!=='office'||!comparing();
+  applyMode();
+  ({office:comparing()?comparison:workspace,field,duty})[view]();
+  AlarmDesk.sync();
+}
+window.addEventListener('storage',e=>{if(e.key===key){$('confirm').close();$('popup').close();selected.clear();if(!e.newValue)AlarmDesk.resetLocal();load();render();}});
+</script>
+<script src="alarm-desk.js"></script>
+<script>
+load();render();
+</script>
+</body>
+</html>

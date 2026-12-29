@@ -1,0 +1,52 @@
+.analysis,.anPair,.choiceGrid,#choiceSettings{display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.analysis .module-links{margin:0;gap:8px 23px}
+.anPair,.choiceGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.analysis .panel,.choiceGrid .panel{min-width:0;margin:0}
+.analysis h2,.analysis h3{margin-bottom:10px}
+.analysis h3{margin-top:22px;font-size:15px}
+.analysis .sub,.analysis small,.anLine small{color:var(--muted);font-size:14px}
+.analysis .sub{margin:0 0 12px}
+.anNumbers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0}
+.analysis .anNumbers>div{padding:16px 22px;display:block;border-bottom:none}
+.anNumbers>div+div{border-left:1px solid var(--line)}
+.anNumbers dt,.anNumbers dd{font-weight:400;margin:0;color:var(--muted);font-size:14px}
+.analysis .anNumbers dd{text-align:left;font-size:14px}
+.anNumbers dd b{color:var(--ink);font:650 30px/1.4 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+.analysis .module-links a:hover{text-decoration:none;color:var(--accent)}
+.analysis .anBar{width:100%;display:grid;grid-template-columns:minmax(80px,1fr) minmax(60px,1.6fr) minmax(60px,auto);align-items:center;border:0;min-height:46px;padding:6px 4px;gap:14px;text-align:left;font-size:14px;font-weight:400;overflow-wrap:anywhere}
+.anBar b{text-align:right;font-variant-numeric:tabular-nums}
+button.anBar b{color:var(--accent)}
+.anTrack,.anTrack i,.anTrend i{display:block;border-radius:3px;height:10px;background:var(--tint)}
+.anTrack i,.anTrend i{background:var(--accent)}
+.warnBar .anTrack i{background:#b66719}
+.anTrend{min-height:156px;display:flex;align-items:flex-end;gap:4px;overflow-x:auto;margin-bottom:6px;border-bottom:1px solid var(--line);background:repeating-linear-gradient(to top,transparent 0 29px,var(--line) 29px 30px) 0 calc(100% - 33px)/100% 91px no-repeat}
+.analysis .anTrend button{display:grid;justify-items:center;flex:1 0 auto;border:none;font-weight:400;gap:3px;padding:8px;background:transparent}
+.analysis .anTrend button:hover{background:var(--tint)}
+.hourPlot{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+.hourPlot :is(button,span){display:grid;place-content:center;text-align:center;min-height:56px;padding:4px;border-radius:4px;font-size:14px}
+.hourPlot span{background:var(--page);color:var(--muted)}
+.hourPlot small{font-size:12px;color:inherit}
+.hourPlot b{font-size:16px}
+.analysis .hourPlot button{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.analysis .hourPlot button:hover{background:var(--accent);color:var(--on-accent)}
+@media(max-width:750px){.hourPlot{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.anTrend button span{display:flex;align-items:end;width:26px;height:90px}
+.anTrend button i{width:100%;border-radius:3px 3px 0 0}
+.anTotals,.anToggle,.analysis #anRange label{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.anToggle input{width:18px;margin:0}
+.anTotals{gap:8px 20px;font-size:14px;color:var(--muted)}
+.anTotals b{font-size:21px;color:var(--ink)}
+.analysis #anRange{gap:8px 14px}
+.analysis #anRange input{width:auto;margin:0;padding:6px 9px;min-width:0}
+.anLine,.choiceRow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:58px;padding:11px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.anLine small{display:block;margin-top:3px}
+.anLine>:last-child:not(span){flex:none}
+.anLine+.actions{margin-top:10px}
+#choiceSettings{margin-top:22px}
+#choiceSettings .row{justify-content:space-between}
+.choiceRow{flex-wrap:wrap}
+.choiceRow .actions{gap:4px}
+.choiceRow button{font-size:14px;padding-inline:9px}
+#popup #choiceRequired{display:inline-block;width:18px;min-height:18px;height:18px;vertical-align:middle;margin:0 6px 0 0}
+@media(max-width:1100px){.choiceGrid{grid-template-columns:minmax(0,1fr)}.analysis .anNumbers>div{padding:12px}.analysis .anBar{gap:8px}}
+@media(max-width:950px) and (min-width:851px),(max-width:720px){.anPair{grid-template-columns:minmax(0,1fr)}.anNumbers{grid-template-columns:repeat(2,minmax(0,1fr))}.anNumbers>div:nth-child(3){border-left:0}.anNumbers>div:nth-child(n+3){border-top:1px solid var(--line)}.anNumbers dd b{font-size:24px}.analysis .module-links{gap:0 16px}.analysis .anBar{grid-template-columns:minmax(68px,1fr) minmax(30px,1.4fr) auto}.analysis #anRange label{width:100%;justify-content:space-between}.analysis .anLine,.anDetail .anLine{flex-wrap:wrap}.anLine a{display:inline-flex;align-items:center;min-height:42px}.analysis,.anPair{gap:12px}}

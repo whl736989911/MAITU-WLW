@@ -19,6 +19,18 @@ public class DeviceLocationService {
     private final JdbcTemplate jdbc; private final ManagementGuard guard; private final DeviceScopes scopes; private final DeviceQueryService devices; private final ScopeFilter scopeFilter;
     public DeviceLocationService(JdbcTemplate jdbc,ManagementGuard guard,DeviceScopes scopes,DeviceQueryService devices,ScopeFilter scopeFilter) { this.jdbc=jdbc; this.guard=guard; this.scopes=scopes; this.devices=devices; this.scopeFilter=scopeFilter; }
 
+    public record Coordinates(BigDecimal latitude, BigDecimal longitude, long revision) {}
+
+    @Transactional(readOnly=true)
+    public Coordinates coordinates(String actor,String tenant,String id) {
+        var scope=scopes.predicate(actor,"devices.tenant_id","devices.id");
+        var args=new ArrayList<Object>(List.of(tenant,id));
+        args.addAll(scope.bindings());
+        return jdbc.query("SELECT latitude,longitude,revision FROM devices WHERE tenant_id=? AND id=? AND archived_at IS NULL"+scope.and(),
+            (rs,n)->new Coordinates(rs.getBigDecimal(1),rs.getBigDecimal(2),rs.getLong(3)),args.toArray())
+            .stream().findFirst().orElseThrow(ApiError::missing);
+    }
+
     private static BigDecimal bound(BigDecimal value,BigDecimal min,BigDecimal max,String label) {
         if(value==null) throw ApiError.bad("必须同时提供经纬度");
         if(value.compareTo(min)<0 || value.compareTo(max)>0) throw ApiError.bad(label+"超出合法范围");

@@ -7,8 +7,12 @@ export const contactTypes = ['FIRE_RESPONSIBLE', 'LEGAL_REPRESENTATIVE', 'CONTRO
 export interface NotificationContact { id: string; name: string; contact_type: string; phone_masked: string; wechat_binding_id: string | null; enabled: boolean; revision: number; created_at: string; tenant_id: string; tenant_name: string }
 export type NotificationChannel = 'SMS' | 'VOICE' | 'WECHAT'
 export interface NotificationRuleReceiver { channel: NotificationChannel; contact_id: string; level: number; contact_name: string; phone_masked: string; wechat_binding_id?: string | null; wechat_binding_status?: string | null; wechat_openid_masked?: string | null }
-export interface NotificationRule { id: string; tenant_id: string; tenant_name: string; name: string; event_scope: 'FIRE' | 'FAULT'; enabled: boolean; revision: number; created_at: string; receivers: NotificationRuleReceiver[]; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null }
-export interface NotificationRuleInput { name: string; enabled: boolean; event_scope: 'FIRE' | 'FAULT'; receivers: Array<{ channel: NotificationChannel; contact_id: string; level: number }>; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null; reason: string; expected_revision?: number }
+export type NotificationRuleScopeType = 'UNIT' | 'PLACE' | 'POINT'
+export interface NotificationRulePlace { id: string; name: string; parent_id: string | null }
+export interface NotificationRulePoint { id: string; place_id: string; address: string }
+export interface NotificationRuleTargets { tenant_id: string; places: NotificationRulePlace[]; points: NotificationRulePoint[] }
+export interface NotificationRule { id: string; tenant_id: string; tenant_name: string; name: string; event_scope: 'FIRE' | 'FAULT'; scope_type: NotificationRuleScopeType; place_id: string | null; point_id: string | null; scope_name: string; enabled: boolean; revision: number; created_at: string; receivers: NotificationRuleReceiver[]; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null }
+export interface NotificationRuleInput { name: string; enabled: boolean; event_scope: 'FIRE'; scope_type: NotificationRuleScopeType; place_id: string | null; point_id: string | null; receivers: Array<{ channel: NotificationChannel; contact_id: string; level: number }>; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null; reason: string; expected_revision?: number }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 function bad(): never { throw new ApiError(200, 'NOTIFICATION_CONTACT_RESPONSE_UNCONFIRMED', '联系人响应未确认') }
 function pick<T>(value: unknown, keys: string[]): T { if (!object(value)) return bad(); return Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])) as T }
@@ -54,7 +58,24 @@ export function notificationRule(value: unknown): NotificationRule {
   if (wechatReceivers.length > 5 || (wechatReceivers.length && (wechatReceivers.some((receiver, index) => receiver.level !== index + 1) || new Set(wechatReceivers.map(receiver => receiver.contact_id)).size !== wechatReceivers.length))) return ruleBad()
   const wechatInterval = item.wechat_escalation_interval_minutes
   if (wechatReceivers.length ? ((wechatReceivers.length === 1 && wechatInterval !== null && wechatInterval !== 0) || (wechatReceivers.length > 1 && wechatInterval === null)) : wechatInterval !== null) return ruleBad()
-  return { id: item.id, tenant_id: item.tenant_id, tenant_name: item.tenant_name, name: item.name, event_scope: item.event_scope, enabled: item.enabled, revision: item.revision, created_at: item.created_at, receivers, sms_escalation_interval_minutes: item.sms_escalation_interval_minutes as number | null, voice_escalation_interval_minutes: item.voice_escalation_interval_minutes as number | null, wechat_escalation_interval_minutes: item.wechat_escalation_interval_minutes as number | null }
+  const rawScopeType = item.scope_type === undefined ? 'UNIT' : item.scope_type
+  const rawPlaceId = item.place_id === undefined ? null : item.place_id
+  const rawPointId = item.point_id === undefined ? null : item.point_id
+  if (rawScopeType !== 'UNIT' && rawScopeType !== 'PLACE' && rawScopeType !== 'POINT') return ruleBad()
+  if (rawPlaceId !== null && (typeof rawPlaceId !== 'string' || !rawPlaceId.trim())) return ruleBad()
+  if (rawPointId !== null && (typeof rawPointId !== 'string' || !rawPointId.trim())) return ruleBad()
+  const scopeType: NotificationRuleScopeType = rawScopeType
+  const placeId: string | null = rawPlaceId
+  const pointId: string | null = rawPointId
+  if ((scopeType === 'UNIT' && (placeId !== null || pointId !== null)) || (scopeType === 'PLACE' && (placeId === null || pointId !== null)) || (scopeType === 'POINT' && (placeId === null || pointId === null))) return ruleBad()
+  if (item.scope_name !== undefined && item.scope_name !== null && typeof item.scope_name !== 'string') return ruleBad()
+  return { id: item.id, tenant_id: item.tenant_id, tenant_name: item.tenant_name, name: item.name, event_scope: item.event_scope, scope_type: scopeType, place_id: placeId, point_id: pointId, scope_name: typeof item.scope_name === 'string' ? item.scope_name : '', enabled: item.enabled, revision: item.revision, created_at: item.created_at, receivers, sms_escalation_interval_minutes: item.sms_escalation_interval_minutes as number | null, voice_escalation_interval_minutes: item.voice_escalation_interval_minutes as number | null, wechat_escalation_interval_minutes: item.wechat_escalation_interval_minutes as number | null }
+}
+export function notificationRuleTargets(value: unknown): NotificationRuleTargets {
+  if (!object(value) || typeof value.tenant_id !== 'string' || !value.tenant_id.trim() || !Array.isArray(value.places) || !Array.isArray(value.points)) throw ruleBad()
+  const places = value.places.map(place => { if (!object(place) || typeof place.id !== 'string' || !place.id.trim() || typeof place.name !== 'string' || (place.parent_id !== null && typeof place.parent_id !== 'string')) throw ruleBad(); return { id: place.id, name: place.name, parent_id: place.parent_id } })
+  const points = value.points.map(point => { if (!object(point) || typeof point.id !== 'string' || !point.id.trim() || typeof point.place_id !== 'string' || !point.place_id.trim() || typeof point.address !== 'string') throw ruleBad(); return { id: point.id, place_id: point.place_id, address: point.address } })
+  return { tenant_id: value.tenant_id, places, points }
 }
 function rulePageResponse(text: string, expectedPage: number): Paginated<NotificationRule> {
   const value = JSON.parse(text)
@@ -75,6 +96,7 @@ export const notificationApi = {
     return request<Paginated<NotificationRule>>(scopePath(`/management/notification-rules?${params}`), { tenantScoped: true, tenantOptional: true, signal, decode: text => rulePageResponse(text, page) })
   },
   rule: (id: string, signal?: AbortSignal, tenantId?: string) => request<NotificationRule>(`/management/notification-rules/${encodeURIComponent(id)}`, { tenantScoped: true, tenantId, signal, decode: text => notificationRule(JSON.parse(text)) }),
-  saveRule: (id: string | null, input: NotificationRuleInput, key: string, signal?: AbortSignal, tenantId?: string) => request<NotificationRule>(`/management/notification-rules${id ? `/${encodeURIComponent(id)}` : ''}`, { method: id ? 'PUT' : 'POST', tenantScoped: true, tenantId, signal, headers: { 'Idempotency-Key': key }, body: JSON.stringify(Object.fromEntries(['name', 'enabled', 'event_scope', 'receivers', 'sms_escalation_interval_minutes', 'voice_escalation_interval_minutes', 'wechat_escalation_interval_minutes', 'expected_revision', 'reason'].filter(field => Object.hasOwn(input, field)).map(field => [field, input[field as keyof NotificationRuleInput]]))), decode: text => notificationRule(JSON.parse(text)) }),
+  ruleTargets: (signal?: AbortSignal, tenantId?: string) => request<NotificationRuleTargets>('/management/notification-rule-targets', { tenantScoped: true, tenantId, signal, decode: text => notificationRuleTargets(JSON.parse(text)) }),
+  saveRule: (id: string | null, input: NotificationRuleInput, key: string, signal?: AbortSignal, tenantId?: string) => request<NotificationRule>(`/management/notification-rules${id ? `/${encodeURIComponent(id)}` : ''}`, { method: id ? 'PUT' : 'POST', tenantScoped: true, tenantId, signal, headers: { 'Idempotency-Key': key }, body: JSON.stringify(Object.fromEntries(['name', 'enabled', 'event_scope', 'scope_type', 'place_id', 'point_id', 'receivers', 'sms_escalation_interval_minutes', 'voice_escalation_interval_minutes', 'wechat_escalation_interval_minutes', 'expected_revision', 'reason'].filter(field => Object.hasOwn(input, field)).map(field => [field, input[field as keyof NotificationRuleInput]]))), decode: text => notificationRule(JSON.parse(text)) }),
 }
 export function notificationPhone(value: string, required: boolean): string | null { const phone = value.trim(); if (!phone && !required) return null; if (/^(?:\+86)?1[3-9]\d{9}$/.test(phone)) return phone; if (/^0\d{2,3}-\d{7,8}$/.test(phone)) return phone; throw new Error('号码仅支持中国11位手机号/可选+86，或0区号-7/8位座机；格式不代表实际可接通') }

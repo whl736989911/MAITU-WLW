@@ -30,7 +30,9 @@ public class CaptureService {
             var oldSeq=jdbc.queryForObject("SELECT sequence_no FROM raw_messages WHERE id=?",Long.class,old.summary().id());
             var oldOccurred=jdbc.queryForObject("SELECT occurred_at FROM raw_messages WHERE id=?",OffsetDateTime.class,old.summary().id());
             var oldOccurredText=jdbc.queryForObject("SELECT occurred_at_raw FROM raw_messages WHERE id=?",String.class,old.summary().id());
-            if(!old.summary().vendorDeviceId().equals(in.vendorDeviceId()) || !Objects.equals(old.summary().reportedAt(),in.reportedAt()) || !Arrays.equals(old.payload(),payload) || !Objects.equals(oldSeq,in.sequence()) || !Objects.equals(oldOccurredText,in.occurredAt()) || (occurred!=null && (oldOccurred==null || oldOccurred.toInstant().compareTo(occurred.toInstant())!=0)) || (occurred==null && oldOccurred!=null)) throw ApiError.conflict("MESSAGE_ID_CONFLICT","消息身份已存在且内容不同");
+            boolean samePayload=old.payload()!=null ? Arrays.equals(old.payload(),payload)
+                : old.summary().payloadBytes()==payload.length && old.summary().payloadSha256().equals(IngestionLimits.sha256(payload));
+            if(!old.summary().vendorDeviceId().equals(in.vendorDeviceId()) || !Objects.equals(old.summary().reportedAt(),in.reportedAt()) || !samePayload || !Objects.equals(oldSeq,in.sequence()) || !Objects.equals(oldOccurredText,in.occurredAt()) || (occurred!=null && (oldOccurred==null || oldOccurred.toInstant().compareTo(occurred.toInstant())!=0)) || (occurred==null && oldOccurred!=null)) throw ApiError.conflict("MESSAGE_ID_CONFLICT","消息身份已存在且内容不同");
             jdbc.update("UPDATE raw_messages SET duplicate_count=duplicate_count+1 WHERE id=?",old.summary().id());
             jdbc.update("UPDATE ingestion_sources SET duplicate_count=duplicate_count+1,last_received_at=? WHERE id=?",OffsetDateTime.now(clock),sourceId);
             audit.record(null,source.tenantId(),"CAPTURE_DUPLICATE",old.summary().id(),"SUCCESS",request); return receipt(old.summary(),true);

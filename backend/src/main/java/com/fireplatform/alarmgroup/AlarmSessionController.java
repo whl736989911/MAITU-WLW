@@ -28,19 +28,19 @@ public class AlarmSessionController {
         }
         if(deviceId!=null&&(deviceId.isBlank()||deviceId.length()>64)) throw com.fireplatform.shared.ApiError.bad("设备筛选无效");
         if(eventType!=null&&!eventType.isEmpty()&&!"FIRE".equals(eventType)) throw com.fireplatform.shared.ApiError.bad("事件类型筛选无效");
-        return queries.sessions(actor.user().id(),security.optionalTenant(request),page,size,security.readSelection(request),deviceId==null||deviceId.isBlank()?null:deviceId,eventType==null||eventType.isEmpty()?null:eventType);
+        return queries.sessions(actor.user().id(),security.optionalTenant(request),page,size,security.readSelection(request),deviceId==null||deviceId.isBlank()?null:deviceId,eventType==null||eventType.isEmpty()?null:eventType,"customer".equals(audience));
     }
 
     @GetMapping("/api/{audience:management|customer}/alarm-sessions/{id}")
     public AlarmSessionQueries.SessionDetail session(@PathVariable String audience,@PathVariable String id,HttpServletRequest request) {
         var actor=security.require(request,"alarm:read",audience);
-        return queries.session(actor.user().id(),security.optionalTenant(request),id);
+        return queries.session(actor.user().id(),security.optionalTenant(request),id,"customer".equals(audience));
     }
 
     @GetMapping("/api/{audience:management|customer}/alarm-sessions/{id}/members")
     public Page<AlarmSessionQueries.MemberRow> members(@PathVariable String audience,@PathVariable String id,
             @RequestParam(defaultValue="1") int page,@RequestParam(required=false) Integer size,HttpServletRequest request) {
         var actor=security.require(request,"alarm:read",audience);
-        return queries.members(actor.user().id(),security.optionalTenant(request),id,page,size);
+        return queries.members(actor.user().id(),security.optionalTenant(request),id,page,size,"customer".equals(audience));
     }
 }

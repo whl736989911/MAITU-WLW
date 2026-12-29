@@ -26,7 +26,7 @@ public class AlarmSessionDataTransferDomain implements DataTransferDomain {
         String device=f.get("device_id"),event=f.get("event_type");
         if(device!=null&&device.length()>64||event!=null&&event.length()>64)throw ApiError.bad("会话导出筛选无效");
         var ids=selectedIds==null?null:DataTransferFilters.selectedIds(selectedIds);
-        var sessions=queries.exportSessions(actor.user().id(),tenant,selection,device,event,ids);
+        var sessions=queries.exportSessions(actor.user().id(),tenant,selection,device,event,ids,"customer".equals(actor.audience()));
         var rows=sessions.stream().map(s->List.of(s.id(),s.tenantId(),s.deviceId(),cell(s.deviceName()),s.eventType(),
             Long.toString(s.policyRevision()),s.policyState(),Integer.toString(s.windowSeconds()),cell(s.firstSourceAt()),
             cell(s.lastSourceAt()),cell(s.windowEndsAt()),Boolean.toString(s.open()),cell(s.closedAt()),Long.toString(s.memberCount()),

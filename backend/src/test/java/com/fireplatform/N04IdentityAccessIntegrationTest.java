@@ -3,7 +3,9 @@ package com.fireplatform;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fireplatform.bootstrap.Bootstrap;
+import com.fireplatform.identity.AuthService;
 import com.fireplatform.identity.DeviceScopes;
+import com.fireplatform.identity.FieldAccess;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -37,6 +39,7 @@ class N04IdentityAccessIntegrationTest {
         registry.add("APP_BOOTSTRAP_USERNAME",()->"admin"); registry.add("APP_BOOTSTRAP_PASSWORD",()->INITIAL);
     }
     @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired Bootstrap bootstrap; @Autowired DeviceScopes deviceScopes;
+    @Autowired AuthService authentication; @Autowired FieldAccess fieldAccess;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     com.fireplatform.device.DeviceQueryService deviceReads;
 
@@ -105,12 +108,12 @@ class N04IdentityAccessIntegrationTest {
     @Test void roleTemplatesAreStrictIdempotentAndCodesSurviveSoftDelete() throws Exception {
         String root=root();
         Map<String,Object> create=Map.of("code","n04-desk","name","前台","user_type","CUSTOMER","enabled",true,
-            "permissions",List.of("alarm:history","users:read"),"reason","初始模板");
+            "permissions",List.of("alarm:history","device:read"),"reason","初始模板");
         JsonNode role=body(call(HttpMethod.POST,"/api/management/roles",root,null,"role-create",create).andExpect(status().isOk()));
         String id=role.get("id").asText();
         assertThat(role.get("code").asText()).isEqualTo("n04-desk"); assertThat(role.get("user_type").asText()).isEqualTo("CUSTOMER");
         assertThat(role.get("revision").asLong()).isZero(); assertThat(role.get("deleted").asBoolean()).isFalse();
-        assertThat(texts(role.get("permissions"))).containsExactly("alarm:history","users:read");
+        assertThat(texts(role.get("permissions"))).containsExactly("alarm:history","device:read");
         assertThat(body(call(HttpMethod.POST,"/api/management/roles",root,null,"role-create",create).andExpect(status().isOk()))).isEqualTo(role);
         Map<String,Object> changed=new HashMap<>(create); changed.put("name","改过");
         call(HttpMethod.POST,"/api/management/roles",root,null,"role-create",changed).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
@@ -126,15 +129,14 @@ class N04IdentityAccessIntegrationTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].code").value("n04-desk"));
         call(HttpMethod.GET,"/api/management/roles?user_type=CUSTOMER&unexpected=1",root,null,null,null).andExpect(status().isBadRequest());
 
-        customer(root,"tenant-a","n04-role-reader",List.of("roles:read"));
+        customer(root,"tenant-a","n04-role-reader",List.of("summary:read"));
         String reader=activate("n04-role-reader",TARGET,UPDATED,"customer");
-        call(HttpMethod.GET,"/api/customer/roles?page=1&size=20",reader,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
-        call(HttpMethod.GET,"/api/customer/roles?page=1&size=20&user_type=PLATFORM",reader,null,null,null).andExpect(status().isBadRequest());
+        call(HttpMethod.GET,"/api/customer/roles?page=1&size=20",reader,null,null,null).andExpect(status().isForbidden());
         call(HttpMethod.POST,"/api/management/roles",reader,null,"customer-role-write",create).andExpect(status().isForbidden());
 
-        JsonNode updated=body(call(HttpMethod.PUT,"/api/management/roles/"+id,root,null,"role-update",roleUpdate("前台2",false,List.of("users:read"),0)).andExpect(status().isOk()));
+        JsonNode updated=body(call(HttpMethod.PUT,"/api/management/roles/"+id,root,null,"role-update",roleUpdate("前台2",false,List.of("device:read"),0)).andExpect(status().isOk()));
         assertThat(updated.get("revision").asLong()).isEqualTo(1L); assertThat(updated.get("enabled").asBoolean()).isFalse();
-        call(HttpMethod.PUT,"/api/management/roles/"+id,root,null,"role-update-stale",roleUpdate("前台3",true,List.of("users:read"),0))
+        call(HttpMethod.PUT,"/api/management/roles/"+id,root,null,"role-update-stale",roleUpdate("前台3",true,List.of("device:read"),0))
             .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REVISION_CONFLICT"));
         JsonNode deleted=body(call(HttpMethod.DELETE,"/api/management/roles/"+id,root,null,"role-delete",
             Map.of("expected_revision",1,"reason","删除模板")).andExpect(status().isOk()));
@@ -146,7 +148,199 @@ class N04IdentityAccessIntegrationTest {
         call(HttpMethod.GET,"/api/management/roles?user_type=CUSTOMER&page=1&size=20",root,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
     }
 
-    @Test void assignmentUnionsEffectivePermissionsWhileManagedUserStaysDirectAndDisableRevokesSessions() throws Exception {
+    @Test void fieldHistoryAndAttentionRespectOccurrencePlaceAndSeparateStockGrants() throws Exception {
+        String root=root(), name="field-operator-event";
+        String id=platform(root,name,List.of("device:read"),List.of("tenant-a")).get("id").asText();
+        activate(name,TARGET,UPDATED,"management");
+        jdbc.update("INSERT INTO lookup_roles(user_id,audience,role_code) VALUES (?,'field','FIELD_OPERATOR')",id);
+        jdbc.update("INSERT INTO lookup_grants(user_id,audience,tenant_id,kind,target_id,place_id) VALUES (?,'field','tenant-a','PLACE','n04-root','n04-root')",id);
+        for (String at:List.of("n04-child","n04-other","ARCHIVE","MAINTENANCE")) {
+            boolean point=at.startsWith("n04-");
+            jdbc.update("""
+                INSERT INTO alarms(id,tenant_id,device_id,device_name,address,event_type,occurred_at,physical_state,response_state,
+                  is_simulated,source_time_known,platform_recorded_at,received_at,location_kind,place_id,reminder_due,history_only)
+                VALUES (?,'tenant-a','device-a','Smoke','Location','FIRE',CURRENT_TIMESTAMP,'FIRE','UNHANDLED',FALSE,TRUE,
+                  CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,?,?,TRUE,FALSE)
+                """,at,point?"POINT":at,point?at:null);
+        }
+        String token=login(name,UPDATED,"field"), path="/api/field/devices/";
+        call(HttpMethod.GET,"/api/field/lookup/devices?tenant_id=tenant-a&place_id=n04-root",token,null,null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+        call(HttpMethod.GET,"/api/field/lookup/devices?tenant_id=tenant-b",token,null,null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        for(String route:List.of("device-a/events?kind=FIRE","attention?kind=FIRE&tenant_id=tenant-a&place_id=n04-root")) {
+            call(HttpMethod.GET,path+route,token,null,null,null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].id").value("n04-child"));
+        }
+        call(HttpMethod.GET,path+"attention?kind=FAULT",token,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        call(HttpMethod.GET,path+"device-b/events?kind=FIRE",token,null,null,null).andExpect(status().isNotFound());
+        jdbc.update("INSERT INTO lookup_grants(user_id,audience,tenant_id,kind,target_id) VALUES (?,'field','tenant-a','TENANT','tenant-a')",id);
+        jdbc.update("INSERT INTO lookup_permissions(user_id,audience,permission) VALUES (?,'field','installation:archive')",id);
+        var rows=body(call(HttpMethod.GET,path+"device-a/events?kind=FIRE",login(name,UPDATED,"field"),null,null,null).andExpect(status().isOk()));
+        assertThat(rows.get("total").asInt()).isEqualTo(3);
+        assertThat(rows.get("items").toString()).contains("ARCHIVE").doesNotContain("MAINTENANCE");
+    }
+
+    @Test void terminalGrantsStayIndependentAndFollowLivePlaces() throws Exception {
+        String root=root(), name="three-portals";
+        String id=platform(root,name,List.of("device:read"),List.of("tenant-a")).get("id").asText();
+        String management=activate(name,TARGET,UPDATED,"management");
+        String path="/api/management/platform-users/"+id+"/terminals/";
+        loginResult(name,UPDATED,"field").andExpect(status().isUnauthorized());
+        loginResult(name,UPDATED,"customer").andExpect(status().isUnauthorized());
+        var field=Map.of("role","FIELD_READER","tenant_ids",List.of(),"place_ids",List.of("n04-root"),"device_ids",List.of(),"expected_revision",1,"reason","现场巡检");
+        call(HttpMethod.PUT,path+"field",root,null,"field-enable",field).andExpect(status().isOk());
+        call(HttpMethod.PUT,path+"field",root,null,"field-enable",field).andExpect(status().isOk());
+        call(HttpMethod.PUT,path+"field",root,null,"field-stale",field).andExpect(status().isConflict());
+        String mobile=login(name,UPDATED,"field");
+        var customer=Map.of("role","CUSTOMER_READER","tenant_ids",List.of("tenant-b"),"place_ids",List.of(),"device_ids",List.of(),"expected_revision",2,"reason","用户端查机");
+        call(HttpMethod.PUT,path+"customer",root,null,"customer-enable",customer).andExpect(status().isOk());
+        String viewer=login(name,UPDATED,"customer");
+        String lookup="/api/field/lookup/devices";
+        call(HttpMethod.GET,lookup,mobile,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].id").value("device-a"));
+        call(HttpMethod.GET,lookup+"/device-b",mobile,null,null,null).andExpect(status().isNotFound());
+        call(HttpMethod.GET,lookup,mobile,"tenant-a",null,null).andExpect(status().isForbidden());
+        call(HttpMethod.GET,lookup,management,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.GET,"/api/management/devices",mobile,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.GET,"/api/customer/devices",viewer,null,null,null).andExpect(status().isForbidden());
+        call(HttpMethod.GET,"/api/customer/lookup/devices",viewer,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value("device-b"));
+        jdbc.update("UPDATE devices SET place_id='n04-other' WHERE id='device-a'");
+        call(HttpMethod.GET,lookup+"/device-a",mobile,null,null,null).andExpect(status().isNotFound());
+        var off=Map.of("role","NONE","tenant_ids",List.of(),"place_ids",List.of(),"device_ids",List.of(),"expected_revision",3,"reason","现场工作完成");
+        call(HttpMethod.PUT,path+"field",root,null,"field-off",off).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/auth/me",mobile,null,null,null).andExpect(status().isUnauthorized());
+        loginResult(name,UPDATED,"field").andExpect(status().isUnauthorized());
+        call(HttpMethod.GET,"/api/auth/me",management,null,null,null).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/auth/me",viewer,null,null,null).andExpect(status().isOk());
+    }
+
+    @Test void fieldOperatorRoleAndLibraryPermissionsAreIndependentAndRevocable() throws Exception {
+        String root=root(), name="field-operator";
+        String id=platform(root,name,List.of("device:read"),List.of("tenant-a")).get("id").asText();
+        activate(name,TARGET,UPDATED,"management");
+        String path="/api/management/platform-users/"+id+"/terminals/field";
+        loginResult(name,UPDATED,"field").andExpect(status().isUnauthorized());
+        var operator=Map.of("role","FIELD_OPERATOR","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of("installation:maintenance"),"expected_revision",revision(id),"reason","现场维护授权");
+        JsonNode granted=body(call(HttpMethod.PUT,path,root,null,"field-operator",operator).andExpect(status().isOk()));
+        assertThat(granted.get("role").asText()).isEqualTo("FIELD_OPERATOR");
+        assertThat(granted.get("revision").asLong()).isEqualTo(2L);
+        assertThat(texts(granted.get("permissions"))).containsExactly("installation:maintenance");
+        JsonNode login=body(loginResult(name,UPDATED,"field").andExpect(status().isOk()));
+        assertThat(texts(login.get("permissions"))).containsExactly("device:read","device:write","maintenance:read","maintenance:write","installation:maintenance");
+        String token=login.get("access_token").asText();
+        var identity=authentication.authenticate(token);
+        fieldAccess.require(identity,"maintenance:write");
+        assertThat(fieldAccess.hasPermission(identity,"installation:archive")).isFalse();
+        assertThat(fieldAccess.tenant("device-a")).isEqualTo("tenant-a");
+        var placeFilter=fieldAccess.places(identity,"p.tenant_id","p.id");
+        assertThat(jdbc.queryForList("SELECT p.id FROM places p WHERE 1=1"+placeFilter.and()+" ORDER BY p.id",String.class,placeFilter.bindings().toArray()))
+            .containsExactly("n04-child","n04-other","n04-root");
+        fieldAccess.requireDevice(identity,"tenant-a","device-a");
+        fieldAccess.requirePlace(identity,"tenant-a","n04-child");
+        jdbc.update("UPDATE devices SET assignment_kind='MAINTENANCE',place_id=NULL WHERE id='device-a'");
+        call(HttpMethod.GET,"/api/field/lookup/devices/device-a",token,null,null,null).andExpect(status().isOk());
+        var archiveOnly=Map.of("role","FIELD_OPERATOR","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of("installation:archive"),"expected_revision",granted.get("revision").asLong(),"reason","改用归档浏览");
+        JsonNode archived=body(call(HttpMethod.PUT,path,root,null,"field-operator-archive",archiveOnly).andExpect(status().isOk()));
+        call(HttpMethod.GET,"/api/auth/me",token,null,null,null).andExpect(status().isUnauthorized());
+        String nextToken=login(name,UPDATED,"field");
+        call(HttpMethod.GET,"/api/field/lookup/devices/device-a",nextToken,null,null,null).andExpect(status().isNotFound());
+        call(HttpMethod.GET,"/api/field/lookup/devices",nextToken,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+        var reader=Map.of("role","FIELD_READER","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of(),"expected_revision",archived.get("revision").asLong(),"reason","只读查机");
+        call(HttpMethod.PUT,path,root,null,"field-reader",reader).andExpect(status().isOk());
+        JsonNode readerLogin=body(loginResult(name,UPDATED,"field").andExpect(status().isOk()));
+        assertThat(texts(readerLogin.get("permissions"))).containsExactly("device:read");
+        var readerIdentity=authentication.authenticate(readerLogin.get("access_token").asText());
+        assertThat(fieldAccess.hasPermission(readerIdentity,"device:write")).isFalse();
+        fieldAccess.require(readerIdentity,"device:read");
+        call(HttpMethod.GET,"/api/field/lookup/devices/device-a",readerLogin.get("access_token").asText(),null,null,null).andExpect(status().isNotFound());
+    }
+
+    @Test void fieldScopeTreeUsesOnlyFieldGrantsAndDeviceGrantsDoNotExpandPlaces() throws Exception {
+        String root=root(), name="field-scope";
+        String id=platform(root,name,List.of("device:read"),List.of("tenant-a")).get("id").asText();
+        activate(name,TARGET,UPDATED,"management");
+        String path="/api/management/platform-users/"+id+"/terminals/field";
+        var placeGrant=Map.of("role","FIELD_OPERATOR","tenant_ids",List.of(),"place_ids",List.of("n04-root"),"device_ids",List.of(),
+            "permissions",List.of(),"expected_revision",revision(id),"reason","现场位置范围");
+        JsonNode first=body(call(HttpMethod.PUT,path,root,null,"field-place",placeGrant).andExpect(status().isOk()));
+        assertThat(texts(first.get("place_ids"))).containsExactly("n04-root");
+        String token=login(name,UPDATED,"field");
+        JsonNode tree=body(call(HttpMethod.GET,"/api/field/scope-tree",token,null,null,null).andExpect(status().isOk()));
+        assertThat(tree).hasSize(1);
+        assertThat(tree.get(0).get("id").asText()).isEqualTo("tenant-a");
+        JsonNode nodes=tree.get(0).get("places");
+        assertThat(nodes.findValuesAsText("id")).containsExactly("n04-child","n04-root");
+        assertThat(nodes.get(0).get("device_count").asLong()).isEqualTo(1L);
+        assertThat(nodes.get(1).get("device_count").asLong()).isEqualTo(0L);
+        var identity=authentication.authenticate(token);
+        fieldAccess.requirePlace(identity,"tenant-a","n04-root");
+        fieldAccess.requirePlace(identity,"tenant-a","n04-child");
+        assertThat(fieldAccess.coversPlace(identity,"tenant-a","n04-other")).isFalse();
+        fieldAccess.requireDevice(identity,"tenant-a","device-a");
+        assertThatThrownBy(() -> fieldAccess.requireDevice(identity,"tenant-a","device-a-unactivated")).isInstanceOf(com.fireplatform.shared.ApiError.class);
+        var placeFilter=fieldAccess.places(identity,"p.tenant_id","p.id");
+        assertThat(jdbc.queryForList("SELECT p.id FROM places p WHERE 1=1"+placeFilter.and()+" ORDER BY p.id",String.class,placeFilter.bindings().toArray()))
+            .containsExactly("n04-child","n04-root");
+        var deviceOnly=Map.of("role","FIELD_READER","tenant_ids",List.of(),"place_ids",List.of(),"device_ids",List.of("device-a"),
+            "permissions",List.of(),"expected_revision",first.get("revision").asLong(),"reason","仅固定设备");
+        call(HttpMethod.PUT,path,root,null,"field-device",deviceOnly).andExpect(status().isOk());
+        String next=login(name,UPDATED,"field");
+        call(HttpMethod.GET,"/api/field/scope-tree",next,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        var nextIdentity=authentication.authenticate(next);
+        fieldAccess.requireDevice(nextIdentity,"tenant-a","device-a");
+        assertThatThrownBy(() -> fieldAccess.requireDevice(nextIdentity,"tenant-a","device-a-unactivated")).isInstanceOf(com.fireplatform.shared.ApiError.class);
+        assertThat(fieldAccess.coversPlace(nextIdentity,"tenant-a","n04-root")).isFalse();
+    }
+
+    @Test void terminalGrantCannotEscalateFieldRoleOrSpecialBrowsePermissions() throws Exception {
+        String root=root();
+        String id=platform(root,"field-grant-target",List.of("device:read"),List.of("tenant-a")).get("id").asText();
+        String path="/api/management/platform-users/"+id+"/terminals/field";
+        String weakId=platform(root,"field-weak-grantor",List.of("device:read","platform-users:read","platform-users:assign-roles","platform-users:assign-scope"),List.of("tenant-a")).get("id").asText();
+        jdbc.update("INSERT INTO user_device_scopes(user_id,tenant_id,mode,revision) VALUES (?,?,'ALL_TENANT',0)",weakId,"tenant-a");
+        String weak=activate("field-weak-grantor",TARGET,UPDATED,"management");
+        var operatorRole=Map.of("role","FIELD_OPERATOR","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of(),"expected_revision",revision(id),"reason","尝试授现场维护");
+        call(HttpMethod.PUT,path,weak,null,"field-role-escalation",operatorRole).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("PERMISSION_DELEGATION_FORBIDDEN"));
+        String strongId=platform(root,"field-strong-grantor",List.of("device:read","device:write","maintenance:read","maintenance:write","platform-users:read","platform-users:assign-roles","platform-users:assign-scope"),List.of("tenant-a")).get("id").asText();
+        jdbc.update("INSERT INTO user_device_scopes(user_id,tenant_id,mode,revision) VALUES (?,?,'ALL_TENANT',0)",strongId,"tenant-a");
+        String strong=activate("field-strong-grantor",TARGET,UPDATED,"management");
+        var special=Map.of("role","FIELD_READER","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of("installation:maintenance"),"expected_revision",revision(id),"reason","尝试代授维护库");
+        call(HttpMethod.PUT,path,strong,null,"field-special-escalation",special).andExpect(status().isForbidden());
+        var reader=Map.of("role","FIELD_READER","tenant_ids",List.of("tenant-a"),"place_ids",List.of(),"device_ids",List.of(),
+            "permissions",List.of(),"expected_revision",revision(id),"reason","授予只读");
+        JsonNode saved=body(call(HttpMethod.PUT,path,strong,null,"field-reader-grant",reader).andExpect(status().isOk()));
+        assertThat(saved.get("role").asText()).isEqualTo("FIELD_READER");
+        assertThat(saved.get("permissions").size()).isZero();
+    }
+
+    @Test void onlyAnotherActiveSuperAdminCanCompleteHandover() throws Exception {
+        String root=root();
+        String id=platform(root,"next-admin",List.of("device:read"),List.of()).get("id").asText();
+        String old=activate("next-admin",TARGET,UPDATED,"management");
+        String base="/api/management/platform-users/", suffix="/super-admin";
+        var promote=Map.of("enabled",true,"expected_revision",1,"reason","交接");
+        call(HttpMethod.PUT,base+id+suffix,old,null,"ordinary",promote).andExpect(status().isForbidden());
+        call(HttpMethod.PUT,base+id+suffix,root,null,"promote",promote).andExpect(status().isOk());
+        call(HttpMethod.PUT,base+id+suffix,root,null,"promote",promote).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/auth/me",old,null,null,null).andExpect(status().isUnauthorized());
+        String successor=login("next-admin",UPDATED,"management");
+        call(HttpMethod.GET,"/api/management/devices?page=1",successor,null,null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3));
+        var remove=Map.of("enabled",false,"expected_revision",revision("bootstrap-admin"),"reason","撤销原管理员");
+        call(HttpMethod.PUT,base+"bootstrap-admin"+suffix,root,null,"self",remove).andExpect(status().isConflict());
+        call(HttpMethod.PUT,base+"bootstrap-admin"+suffix,successor,null,"handover",remove).andExpect(status().isOk());
+        call(HttpMethod.GET,"/api/auth/me",root,null,null,null).andExpect(status().isUnauthorized());
+        call(HttpMethod.PUT,base+id+suffix,successor,null,"last",
+            Map.of("enabled",false,"expected_revision",revision(id),"reason","撤销最后一人")).andExpect(status().isConflict());
+        call(HttpMethod.GET,"/api/auth/me",successor,null,null,null).andExpect(status().isOk());
+    }
+
+    @Test void assignmentReplacesAccountPermissionsAndDisableRevokesLogin() throws Exception {
         String root=root();
         JsonNode role=createRole(root,"n04-alarm-hist","CUSTOMER",List.of("alarm:history"));
         String roleId=role.get("id").asText();
@@ -158,26 +352,25 @@ class N04IdentityAccessIntegrationTest {
 
         Map<String,Object> assign=assignRoles(List.of(roleId),1);
         JsonNode access=body(call(HttpMethod.PUT,"/api/management/users/"+id+"/access/roles",root,"tenant-a","assign-union",assign).andExpect(status().isOk()));
-        assertThat(texts(access.get("direct_permissions"))).containsExactly("summary:read");
-        assertThat(texts(access.get("effective_permissions"))).containsExactly("alarm:history","summary:read");
+        assertThat(access.get("direct_permissions")).isEmpty();
+        assertThat(texts(access.get("effective_permissions"))).containsExactly("alarm:history");
         assertThat(access.get("roles")).hasSize(1); assertThat(access.get("revision").asLong()).isEqualTo(2L);
         call(HttpMethod.GET,"/api/auth/me",session,null,null,null).andExpect(status().isUnauthorized());
         assertThat(body(call(HttpMethod.PUT,"/api/management/users/"+id+"/access/roles",root,"tenant-a","assign-union",assign).andExpect(status().isOk()))).isEqualTo(access);
 
         JsonNode list=body(call(HttpMethod.GET,"/api/management/users?keyword=n04-union&page=1&size=20",root,"tenant-a",null,null).andExpect(status().isOk()));
-        assertThat(texts(list.get("items").get(0).get("permissions"))).containsExactly("summary:read");
+        assertThat(list.get("items").get(0).get("permissions")).isEmpty();
         JsonNode relogin=body(loginResult("n04-union",UPDATED,"customer").andExpect(status().isOk()));
-        assertThat(texts(relogin.get("permissions"))).containsExactly("alarm:history","summary:read");
+        assertThat(texts(relogin.get("permissions"))).containsExactly("alarm:history");
         String active=relogin.get("access_token").asText();
 
         body(call(HttpMethod.PUT,"/api/management/roles/"+roleId,root,null,"role-disable",roleUpdate("n04-alarm-hist",false,List.of("alarm:history"),0)).andExpect(status().isOk()));
         assertThat(revision(id)).isEqualTo(3L);
         call(HttpMethod.GET,"/api/auth/me",active,null,null,null).andExpect(status().isUnauthorized());
-        JsonNode afterDisable=body(loginResult("n04-union",UPDATED,"customer").andExpect(status().isOk()));
-        assertThat(texts(afterDisable.get("permissions"))).containsExactly("summary:read");
+        loginResult("n04-union",UPDATED,"customer").andExpect(status().isUnauthorized());
         JsonNode retained=body(call(HttpMethod.GET,"/api/management/users/"+id+"/access",root,"tenant-a",null,null).andExpect(status().isOk()));
         assertThat(retained.get("roles")).hasSize(1); assertThat(retained.get("roles").get(0).get("enabled").asBoolean()).isFalse();
-        assertThat(texts(retained.get("effective_permissions"))).containsExactly("summary:read");
+        assertThat(retained.get("effective_permissions")).isEmpty();
 
         call(HttpMethod.DELETE,"/api/management/roles/"+roleId,root,null,"role-delete-assigned",
             Map.of("expected_revision",1,"reason","停用后删除"))
@@ -210,7 +403,7 @@ class N04IdentityAccessIntegrationTest {
         assertThat(visibleDevices("bootstrap-admin","tenant-a")).containsExactly("device-a","device-a-unactivated");
 
         // Narrowed operator: cannot read, grant or take over scope above its own explicit set.
-        JsonNode ops=platform(root,"n04-ops",List.of("summary:read","users:read","users:assign-scope","platform-users:assign-scope","platform-users:read"),List.of("tenant-a"));
+        JsonNode ops=platform(root,"n04-ops",List.of("summary:read","device:read","users:read","users:assign-scope","platform-users:assign-scope","platform-users:read"),List.of("tenant-a"));
         String opsId=ops.get("id").asText();
         String opsToken=activate("n04-ops",TARGET,UPDATED,"management");
         call(HttpMethod.PUT,"/api/management/platform-users/"+opsId+"/scope",root,"tenant-a","ops-scope",
@@ -280,7 +473,7 @@ class N04IdentityAccessIntegrationTest {
 
         // A manager must itself hold the permissions of the accounts it manages (ManagementBounds.check),
         // so the operator carries the target reader's device:read and only the device scope can refuse it.
-        JsonNode ops=platform(root,"n04-place-ops",List.of("device:read","users:read","users:assign-scope","platform-users:read","platform-users:assign-scope","units:read","units:write"),List.of("tenant-a"));
+        JsonNode ops=platform(root,"n04-place-ops",List.of("device:read","device:read","users:assign-scope","platform-users:read","platform-users:assign-scope","units:read","units:write"),List.of("tenant-a"));
         String opsId=ops.get("id").asText();
         String opsToken=activate("n04-place-ops",TARGET,UPDATED,"management");
         call(HttpMethod.PUT,"/api/management/platform-users/"+opsId+"/scope",root,"tenant-a","ops-device-set",
@@ -342,13 +535,13 @@ class N04IdentityAccessIntegrationTest {
             assignRoles(List.of(customerRole.get("id").asText()),0)).andExpect(status().isBadRequest());
 
         JsonNode leaf=customer(root,"tenant-a","n04-leaf",List.of("summary:read"));
-        customer(root,"tenant-a","n04-manager",List.of("summary:read","users:read","users:write","users:assign-roles"));
+        customer(root,"tenant-a","n04-manager",List.of("summary:read"));
         String manager=activate("n04-manager",TARGET,UPDATED,"customer");
         call(HttpMethod.PUT,"/api/customer/users/"+leaf.get("id").asText()+"/access/roles",manager,null,"delegation",
             Map.of("role_ids",List.of(customerRole.get("id").asText()),"expected_revision",0,"reason","越权委派"))
-            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("PERMISSION_DELEGATION_FORBIDDEN"));
+            .andExpect(status().isForbidden());
 
-        JsonNode selfRole=createRole(root,"n04-self-role","PLATFORM",List.of("settings:read"));
+        JsonNode selfRole=createRole(root,"n04-self-role","PLATFORM",List.of("settings:read","roles:read","roles:write"));
         JsonNode selfAdmin=platform(root,"n04-self-admin",List.of("settings:read","roles:read","roles:write"),List.of());
         String selfId=selfAdmin.get("id").asText(); String selfToken=activate("n04-self-admin",TARGET,UPDATED,"management");
         body(call(HttpMethod.PUT,"/api/management/platform-users/"+selfId+"/access/roles",root,null,"self-role-assign",
@@ -362,7 +555,7 @@ class N04IdentityAccessIntegrationTest {
 
     @Test void editingAssignedTemplateMustStayInsideEveryAffectedUserBounds() throws Exception {
         String root=root();
-        JsonNode role=createRole(root,"n04-bounded","PLATFORM",List.of("settings:read"));
+        JsonNode role=createRole(root,"n04-bounded","PLATFORM",List.of("parameters:read","settings:read"));
         String roleId=role.get("id").asText();
         JsonNode high=platform(root,"n04-high",List.of("parameters:read","settings:read"),List.of());
         activate("n04-high",TARGET,UPDATED,"management");
@@ -401,32 +594,27 @@ class N04IdentityAccessIntegrationTest {
 
     @Test void roleGrantedWritePermissionIsCheckedLiveAndNotOnlyAtLogin() throws Exception {
         String root=root();
-        JsonNode role=createRole(root,"n04-writer","CUSTOMER",List.of("users:read","users:write"));
+        JsonNode role=createRole(root,"n04-writer","CUSTOMER",List.of("alarm:read","alarm:review"));
         JsonNode actor=customer(root,"tenant-a","n04-writer-user",List.of("summary:read"));
         String id=actor.get("id").asText();
         String initial=activate("n04-writer-user",TARGET,UPDATED,"customer");
         body(call(HttpMethod.PUT,"/api/management/users/"+id+"/access/roles",root,"tenant-a","writer-role",assignRoles(List.of(role.get("id").asText()),1)).andExpect(status().isOk()));
         String withRole=login("n04-writer-user",UPDATED,"customer");
-        body(call(HttpMethod.POST,"/api/customer/users",withRole,null,"writer-create",Map.of("username","n04-written","name","n04-written",
-            "initial_password",TARGET,"permissions",List.of("summary:read"))).andExpect(status().isOk()));
-        body(call(HttpMethod.PUT,"/api/management/roles/"+role.get("id").asText(),root,null,"writer-disable",
-            roleUpdate("n04-writer",false,List.of("users:read","users:write"),0)).andExpect(status().isOk()));
+        call(HttpMethod.GET,"/api/auth/me",initial,null,null,null).andExpect(status().isUnauthorized());
+        assertThat(texts(body(call(HttpMethod.GET,"/api/auth/me",withRole,null,null,null).andExpect(status().isOk())).get("permissions"))).contains("alarm:review");
+        call(HttpMethod.PUT,"/api/management/roles/"+role.get("id").asText(),root,null,"writer-disable",
+            roleUpdate("n04-writer",false,List.of("alarm:read","alarm:review"),0)).andExpect(status().isOk());
         call(HttpMethod.GET,"/api/auth/me",withRole,null,null,null).andExpect(status().isUnauthorized());
-        String withoutRole=login("n04-writer-user",UPDATED,"customer");
-        call(HttpMethod.POST,"/api/customer/users",withoutRole,null,"writer-create-denied",Map.of("username","n04-written-2","name","n04-written-2",
-            "initial_password",TARGET,"permissions",List.of("summary:read")))
-            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_users WHERE username='n04-written-2'",Long.class)).isZero();
-        assertThat(initial).isNotBlank();
+        loginResult("n04-writer-user",UPDATED,"customer").andExpect(status().isUnauthorized());
     }
 
     @Test void concurrentTemplateEditsHonorRevisionCas() throws Exception {
         String root=root();
-        String roleId=createRole(root,"n04-concurrent","CUSTOMER",List.of("users:read")).get("id").asText();
+        String roleId=createRole(root,"n04-concurrent","CUSTOMER",List.of("device:read")).get("id").asText();
         try(var executor=Executors.newFixedThreadPool(2)) {
             var jobs=executor.invokeAll(List.<Callable<Integer>>of(
-                ()->call(HttpMethod.PUT,"/api/management/roles/"+roleId,root,null,"concurrent-a",roleUpdate("甲",true,List.of("users:read"),0)).andReturn().getResponse().getStatus(),
-                ()->call(HttpMethod.PUT,"/api/management/roles/"+roleId,root,null,"concurrent-b",roleUpdate("乙",true,List.of("users:read"),0)).andReturn().getResponse().getStatus()),20,TimeUnit.SECONDS);
+                ()->call(HttpMethod.PUT,"/api/management/roles/"+roleId,root,null,"concurrent-a",roleUpdate("甲",true,List.of("device:read"),0)).andReturn().getResponse().getStatus(),
+                ()->call(HttpMethod.PUT,"/api/management/roles/"+roleId,root,null,"concurrent-b",roleUpdate("乙",true,List.of("device:read"),0)).andReturn().getResponse().getStatus()),20,TimeUnit.SECONDS);
             var statuses=new ArrayList<Integer>();
             for(var job:jobs) { assertThat(job.isCancelled()).isFalse(); statuses.add(job.get()); }
             assertThat(statuses).containsExactlyInAnyOrder(200,409);
@@ -451,9 +639,10 @@ class N04IdentityAccessIntegrationTest {
         }).when(deviceReads).devices(org.mockito.ArgumentMatchers.eq(id),org.mockito.ArgumentMatchers.eq("tenant-a"),
             org.mockito.ArgumentMatchers.nullable(String.class),org.mockito.ArgumentMatchers.anyInt(),org.mockito.ArgumentMatchers.nullable(Integer.class),
             org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.nullable(String.class),org.mockito.ArgumentMatchers.nullable(String.class),org.mockito.ArgumentMatchers.nullable(String.class),
-            org.mockito.ArgumentMatchers.any(com.fireplatform.shared.ScopeFilter.Selection.class),org.mockito.ArgumentMatchers.any(com.fireplatform.device.DeviceListFilter.class));
+            org.mockito.ArgumentMatchers.any(com.fireplatform.shared.ScopeFilter.Selection.class),org.mockito.ArgumentMatchers.any(com.fireplatform.device.DeviceListFilter.class),
+            org.mockito.ArgumentMatchers.any(com.fireplatform.device.DeviceListOrder.class));
         try(var executor=Executors.newSingleThreadExecutor()) {
-            var read=executor.submit(()->call(HttpMethod.GET,"/api/management/devices",token,"tenant-a",null,null).andReturn().getResponse());
+            var read=executor.submit(()->call(HttpMethod.GET,"/api/management/devices?sort=last&direction=desc",token,"tenant-a",null,null).andReturn().getResponse());
             try {
                 assertThat(queried.await(15,TimeUnit.SECONDS)).isTrue();
                 call(HttpMethod.PUT,scopePath,root,"tenant-a","output-revoked-scope",assignScope("DEVICE_SET",List.of(),1)).andExpect(status().isOk());
@@ -550,7 +739,7 @@ class N04IdentityAccessIntegrationTest {
         assertThat(listed.at("/items/0").has("duty_personnel")).isFalse();
     }
 
-    @Test void customerLocalFaultDispositionRequiresItsOwnPermissionAndCurrentDeviceScope() throws Exception {
+    @Test void retiredDispositionCannotBeWrittenAndHistoryRequiresDeviceScope() throws Exception {
         String root=root();
         String eventId=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES(?,'tenant-a','device-a','FAULT','thing.event.fault','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",eventId);
@@ -560,34 +749,28 @@ class N04IdentityAccessIntegrationTest {
         call(HttpMethod.PUT,"/api/management/users/"+handlerId+"/scope",root,"tenant-a","fault-handler-scope",
             assignScope("ALL_TENANT",List.of(),0)).andExpect(status().isOk());
         String handlerSession=activate("n04-fault-handler",TARGET,UPDATED,"customer");
-        JsonNode handled=body(call(HttpMethod.POST,"/api/customer/duty/faults/"+eventId+"/handling",handlerSession,null,"fault-handle-once",
-            Map.of("expected_revision",0,"handled",true,"note","客户现场确认")).andExpect(status().isOk()));
-        assertThat(handled.get("handled").asBoolean()).isTrue();
-        assertThat(handled.get("revision").asLong()).isEqualTo(1L);
-        assertThat(jdbc.queryForObject("SELECT physical_state FROM devices WHERE id='device-a'",String.class)).isEqualTo("NORMAL");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM duty_fault_handling_history WHERE event_id=?",Long.class,eventId)).isEqualTo(1L);
-        JsonNode replay=body(call(HttpMethod.POST,"/api/customer/duty/faults/"+eventId+"/handling",handlerSession,null,"fault-handle-once",
-            Map.of("expected_revision",0,"handled",true,"note","客户现场确认")).andExpect(status().isOk()));
-        assertThat(replay.get("revision").asLong()).isEqualTo(1L);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM duty_fault_handling_history WHERE event_id=?",Long.class,eventId)).isEqualTo(1L);
+        jdbc.update("INSERT INTO duty_fault_handlings(tenant_id,event_id,handled,note,revision,updated_by,updated_at) VALUES('tenant-a',?,TRUE,'历史处置',1,?,CURRENT_TIMESTAMP)",eventId,handlerId);
+        jdbc.update("INSERT INTO duty_fault_handling_history(id,tenant_id,event_id,actor_id,handled,note,revision,created_at) VALUES(?,'tenant-a',?,?,TRUE,'历史处置',1,CURRENT_TIMESTAMP)",UUID.randomUUID().toString(),eventId,handlerId);
+        call(HttpMethod.POST,"/api/customer/duty/faults/"+eventId+"/handling",handlerSession,null,"fault-handle-once",
+            Map.of("expected_revision",1,"handled",false,"note","新处置")).andExpect(status().isMethodNotAllowed());
+        assertThat(jdbc.queryForObject("SELECT note FROM duty_fault_handlings WHERE event_id=?",String.class,eventId)).isEqualTo("历史处置");
+        String history="/api/customer/duty/anomalies/"+eventId+"/handling-history";
 
         JsonNode reader=customer(root,"tenant-a","n04-fault-reader",List.of("device:read"));
         String readerId=reader.get("id").asText();
         call(HttpMethod.PUT,"/api/management/users/"+readerId+"/scope",root,"tenant-a","fault-reader-scope",
             assignScope("ALL_TENANT",List.of(),0)).andExpect(status().isOk());
         String readerSession=activate("n04-fault-reader",TARGET,UPDATED,"customer");
-        call(HttpMethod.POST,"/api/customer/duty/faults/"+eventId+"/handling",readerSession,null,"fault-reader-denied",
-            Map.of("expected_revision",1,"handled",false,"note",""))
-            .andExpect(status().isForbidden());
+        var entries=body(call(HttpMethod.GET,history,readerSession,null,null,null).andExpect(status().isOk()));
+        assertThat(entries.get(0).get("note").asText()).isEqualTo("历史处置");
+        assertThat(entries.get(0).get("updated_by").asText()).isEqualTo(handlerId);
 
         JsonNode outside=customer(root,"tenant-a","n04-fault-outside",List.of("device:read","faults:handle"));
         String outsideId=outside.get("id").asText();
         call(HttpMethod.PUT,"/api/management/users/"+outsideId+"/scope",root,"tenant-a","fault-outside-scope",
             assignPlaceScope(List.of("n04-other"),0)).andExpect(status().isOk());
         String outsideSession=activate("n04-fault-outside",TARGET,UPDATED,"customer");
-        call(HttpMethod.POST,"/api/customer/duty/faults/"+eventId+"/handling",outsideSession,null,"fault-outside-denied",
-            Map.of("expected_revision",1,"handled",false,"note",""))
-            .andExpect(status().isNotFound());
+        call(HttpMethod.GET,history,outsideSession,null,null,null).andExpect(status().isNotFound());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM duty_fault_handling_history WHERE event_id=?",Long.class,eventId)).isEqualTo(1L);
     }
 }

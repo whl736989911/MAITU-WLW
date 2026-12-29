@@ -21,8 +21,8 @@
 管理端仍有原始消息读取、只读预览和显式 apply API：
 
 - `GET /api/management/messages`、`GET /api/management/messages/{id}`：消息读取权限 `messages:read`。
-- `POST /api/management/messages/{id}/preview`：`messages:preview`，snake_case请求含 `expected_revision`、`reason`、`actor_password`；仅生成预览，不改变设备、报警、水位或应用状态。
-- `POST /api/management/messages/{id}/apply`：`messages:apply`，snake_case请求含 `expected_revision`、`reason`、`actor_password`，可带 `Idempotency-Key`。适用于合格真实捕获的显式人工应用，不绕过认证来源、源时间、捕获时绑定及实时授权条件。
+- `POST /api/management/messages/{id}/preview`：`messages:preview`，snake_case请求含 `expected_revision`、`reason`；仅生成预览，不改变设备、报警、水位或应用状态。
+- `POST /api/management/messages/{id}/apply`：`messages:apply`，snake_case请求含 `expected_revision`、`reason`，可带 `Idempotency-Key`。适用于合格真实捕获的显式人工应用，不绕过认证来源、源时间、捕获时绑定及实时授权条件。
 
 手动 apply 对旧/模拟/非认证捕获返回冲突，不会通过把来源改标为真实来绕过条件。重复请求按原 key 回放其原回执；已终态记录返回当前状态而不重复写 outbox。
 

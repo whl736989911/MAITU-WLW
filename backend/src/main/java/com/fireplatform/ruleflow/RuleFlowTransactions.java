@@ -191,6 +191,7 @@ public class RuleFlowTransactions {
         }
         for (RuleFlowModels.RuleTarget target : plan.notificationRules()) {
             String scope = target.eventScope();
+            if (!"FIRE".equals(scope)) throw ApiError.conflict("FAULT_NOTIFICATION_RETIRED", "旧故障通知不能重新启用，请调整规则流后重新发布");
             RuleFlowModels.Binding binding = existing.get(RuleFlowCompiler.bindingKey("NOTIFICATION_RULE", scope));
             Long expectedRevision = null;
             if (binding != null) {
@@ -213,7 +214,7 @@ public class RuleFlowTransactions {
             String ruleName = ruleName(flowName, scope);
             NotificationInputs.Rule input = new NotificationInputs.Rule(ruleName, active, scope, receivers,
                 smsMinutes == null ? 0L : smsMinutes, voiceMinutes == null ? 0L : voiceMinutes, null,
-                expectedRevision, reason);
+                expectedRevision, reason, "UNIT", null, null);
             String key = "ruleflow:" + flowId + ":" + flowRevision + ":" + expectedRevision + ":rule:" + scope.toLowerCase();
             Map<String, Object> saved = notifications.rule(actor, tenant, binding == null ? null : binding.consumerId(),
                 key, input, requestId);
@@ -282,6 +283,8 @@ public class RuleFlowTransactions {
                         List.of("enabled"), time.now()));
                 }
                 case "NOTIFICATION_RULE" -> {
+                    // Retain the historical rule; the fire-only dispatcher no longer consumes it.
+                    if ("FAULT".equals(binding.scopeKey())) continue;
                     var rows = jdbc.query("SELECT revision,name,event_scope,sms_escalation_interval_seconds,voice_escalation_interval_seconds FROM notification_rules WHERE id=? AND tenant_id=? AND legacy_mode IS NULL",
                         (rs, n) -> new Object[]{rs.getLong(1), rs.getString(2), rs.getString(3), rs.getObject(4, Integer.class), rs.getObject(5, Integer.class)},
                         binding.consumerId(), tenant);

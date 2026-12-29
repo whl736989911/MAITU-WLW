@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { queryDeviceTelemetry, queryDeviceTelemetryHistory, type TelemetryReading } from '@/lib/duty-api'
+import { queryDeviceTelemetry, queryDeviceTelemetryHistory, queryDeviceTrend, type TelemetryReading } from '@/lib/duty-api'
+import { useSession } from '@/lib/store'
 import { useResource } from '@/lib/use-resource'
 import { Empty, ErrorNotice, Loading, Pager } from './common'
 import { Button } from './ui/button'
@@ -18,8 +19,13 @@ function ReadingValue({ reading }: { reading: TelemetryReading }) {
   return <><strong>{reading.value}</strong> {reading.unit ?? (reading.value_type === 'STRING' ? '文本' : reading.value_type === 'BOOLEAN' ? '布尔' : '单位未知')}</>
 }
 
-export function DeviceTelemetry({ deviceId, tenantId }: { deviceId: string; tenantId: string }) {
+export function DeviceTelemetry({ deviceId, tenantId, cards = false }: { deviceId: string; tenantId: string; cards?: boolean }) {
   const [view, setView] = useState<'current' | 'history'>('current')
+  if (cards) return <>
+    <CurrentTelemetry deviceId={deviceId} tenantId={tenantId} cards/>
+    <Button type="button" variant="link" size="sm" aria-expanded={view === 'history'} onClick={() => setView(view === 'history' ? 'current' : 'history')}>{view === 'history' ? '收起历史记录' : '查看监测历史'}</Button>
+    {view === 'history' && <TelemetryHistory deviceId={deviceId} tenantId={tenantId}/>}
+  </>
   return <>
     <div className="version-actions" role="tablist" aria-label="本设备监测视图">
       <Button type="button" role="tab" aria-selected={view === 'current'} variant={view === 'current' ? 'default' : 'outline'} onClick={() => setView('current')}>当前读数</Button>
@@ -29,8 +35,31 @@ export function DeviceTelemetry({ deviceId, tenantId }: { deviceId: string; tena
   </>
 }
 
-function CurrentTelemetry({ deviceId, tenantId }: { deviceId: string; tenantId: string }) {
+const preferredMetrics = ['signal_level', 'battery', 'humidity', 'temperature', 'water_vapor', 'maze_pollution', 'smoke_value']
+const signalLevels: Record<string, string> = { '1': '弱', '2': '中', '3': '强' }
+function metricOrder(key: string) { const position = preferredMetrics.indexOf(key); return position < 0 ? preferredMetrics.length : position }
+
+function DeviceTrend({ deviceId, tenantId, readings }: { deviceId: string; tenantId: string; readings: TelemetryReading[] }) {
+  const [metric, setMetric] = useState('')
+  const selected = readings.some(item => item.metric === metric) ? metric : ''
+  const trend = useResource(`trend:${tenantId}:${deviceId}:${selected}`, signal =>
+    queryDeviceTrend(deviceId, tenantId, selected, signal), !!selected)
+  return <>
+    <select className="native-select w-full" aria-label="本机近七天趋势" value={selected} onChange={e => setMetric(e.target.value)}>
+      <option value="">查看本机近七天趋势</option>
+      {readings.map(item => <option key={item.metric} value={item.metric}>{item.label ?? item.metric}</option>)}
+    </select>
+    {selected && (trend.loading ? <Loading/> : trend.error != null ? <ErrorNotice error={trend.error} retry={trend.refresh}/> :
+      !trend.data?.series.length ? <Empty title="本时段无可见样本"/> : trend.data.series.map((series, index) =>
+        <div key={index}><strong>{series.unit_status === 'DECLARED' && (series.value_type ?? 'NUMBER') === 'NUMBER' ? `UTC 日均值 · ${series.unit}` : 'UTC 每日样本数'}</strong>
+          {series.points.map(point => <p key={point.date}>{point.date}　{series.unit_status === 'DECLARED' && point.average != null && `${point.average}　`}{point.sample_count} 次</p>)}
+        </div>))}
+  </>
+}
+
+function CurrentTelemetry({ deviceId, tenantId, cards = false }: { deviceId: string; tenantId: string; cards?: boolean }) {
   const data = useResource(`device-telemetry:${tenantId}:${deviceId}`, signal => queryDeviceTelemetry(deviceId, tenantId, signal))
+  const management = useSession(s => s.audience === 'management')
   const revision = useObjectRevision('devices'), previousRevision = useRef(revision)
   useEffect(() => {
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible') data.refresh() }
@@ -42,6 +71,19 @@ function CurrentTelemetry({ deviceId, tenantId }: { deviceId: string; tenantId: 
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility) }
   }, [revision, data.refresh])
   const readings = !data.loading && data.error == null ? data.data?.items[0]?.readings ?? [] : []
+  if (cards) {
+    const sorted = [...readings].sort((a, b) => metricOrder(a.metric) - metricOrder(b.metric))
+    return <>
+      <div className="device-detail-toolbar"><Button type="button" size="sm" variant="ghost" onClick={data.refresh}>刷新监测值</Button>{data.data?.items[0]?.observed_at && <small>最近上报 <SourceTime value={data.data.items[0].observed_at}/></small>}</div>
+      {data.loading ? <Loading/> : data.error != null ? <ErrorNotice error={data.error} retry={data.refresh}/> : !sorted.length ? <Empty title="暂无可展示的监测值"/> : <div className="device-monitor-cards">
+        {sorted.map(reading => <div className="device-monitor-card" key={reading.metric} title={`上报：${reading.observed_at ?? '未提供'}；接收：${reading.received_at ?? '未提供'}`}>
+          <strong>{reading.metric === 'signal_level' ? signalLevels[reading.value] ?? reading.value : reading.value}</strong>
+          <span>{reading.label ?? reading.metric}{reading.unit ? ` (${reading.unit})` : ''}</span>
+        </div>)}
+      </div>}
+      {management && sorted.length > 0 && <DeviceTrend deviceId={deviceId} tenantId={tenantId} readings={sorted}/>}
+    </>
+  }
   return <section aria-label="本设备监测数据">
     <div className="version-actions"><h3>当前监测值</h3><Button type="button" variant="outline" onClick={data.refresh}>刷新监测数据</Button></div>
     <p className="muted-note">各指标保留自身最新上报时间，不把其他指标的新报文时间套用到旧值；时间按北京时间展示。</p>

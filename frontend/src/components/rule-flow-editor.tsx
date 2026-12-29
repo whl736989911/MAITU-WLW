@@ -473,7 +473,7 @@ function EventTypeForm({ node, canWrite, onConfig }: { node: RuleFlowNode; canWr
 function FaultForm({ node, canWrite, onConfig }: { node: RuleFlowNode; canWrite: boolean; onConfig: NodeFormProps['onConfig'] }) {
   const types = names(node.config.voiceTypes)
   return <>
-    <label className="notification-checkbox"><input type="checkbox" disabled={!canWrite} checked={flag(node.config.notify)} onChange={event => onConfig(node.id, 'notify', event.target.checked)}/>生成故障通知规则</label>
+    {flag(node.config.notify) && <Button type="button" disabled={!canWrite} onClick={() => onConfig(node.id, 'notify', false)}>移除旧故障外发设置</Button>}
     <label className="notification-checkbox"><input type="checkbox" disabled={!canWrite} checked={flag(node.config.voiceEnabled)} onChange={event => onConfig(node.id, 'voiceEnabled', event.target.checked)}/>启用故障本地语音播报</label>
     <div className="field"><Label htmlFor="rule-flow-fault-silence">故障语音静音间隔（分钟）</Label>
       <Input id="rule-flow-fault-silence" type="number" min={0} max={1440} disabled={!canWrite} value={count(node.config.silenceMinutes)}
@@ -517,10 +517,7 @@ function NotificationForm({ node, catalog, canWrite, onConfig }: { node: RuleFlo
   function setReceivers(next: Record<string, unknown>[]) { onConfig(node.id, 'receivers', next) }
   return <>
     {support && !support.supported && <div className="notice" role="alert"><strong>通道未接通</strong><p>{support.rationale}</p></div>}
-    <fieldset className="form-stack"><legend>适用事件</legend>
-      {[['FIRE', '火灾报警'], ['FAULT', '设备故障']].map(([key, label]) => <label key={key} className="notification-checkbox"><input type="checkbox" disabled={!canWrite}
-        checked={scopes.includes(key)} onChange={event => onConfig(node.id, 'eventScopes', event.target.checked ? [...scopes, key] : scopes.filter(item => item !== key))}/>{label}</label>)}
-    </fieldset>
+    {scopes.some(scope => scope !== 'FIRE') ? <div role="alert">旧事件范围不能外发。<Button type="button" disabled={!canWrite} onClick={() => onConfig(node.id, 'eventScopes', ['FIRE'])}>将该通道改为仅火警</Button></div> : <p>仅适用于火灾报警，设备异常不外发。</p>}
     <div className="field"><Label>接收人</Label>
       {receivers.map((receiver, index) => <div className="rule-flow-receiver" key={`${text(receiver.contactId)}-${index}`}>
         <select aria-label={`接收人 ${index + 1}`} className="native-select" disabled={!canWrite} value={text(receiver.contactId)}

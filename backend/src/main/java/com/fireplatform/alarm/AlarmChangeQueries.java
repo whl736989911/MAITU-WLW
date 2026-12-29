@@ -29,14 +29,15 @@ public class AlarmChangeQueries {
         if(supplied!=null)requireScope(supplied,tenant,identity.audience(),session);if(target!=null)requireScope(target,tenant,identity.audience(),session);
         var pagination=Pagination.of(1,size,sizes.defaultPageSize());
         // Cursor ranks are dense over real publications visible to the actor in every scope.
-        var asOf=time.now().withOffsetSameInstant(ZoneOffset.UTC);var visible=scopes.predicate(identity.user().id(),"pub.tenant_id","pub.device_id");var pendingScope=scopes.predicate(identity.user().id(),"p.tenant_id","p.device_id");
-        String realChange=" AND NOT EXISTS (SELECT 1 FROM alarm_trace_entries t JOIN alarms a ON a.tenant_id=t.tenant_id AND a.id=t.alarm_id WHERE t.id=pub.id AND t.tenant_id=pub.tenant_id AND a.is_simulated=TRUE)";
-        String realPending=" AND NOT EXISTS (SELECT 1 FROM alarm_trace_entries t JOIN alarms a ON a.tenant_id=t.tenant_id AND a.id=t.alarm_id WHERE t.id=p.id AND t.tenant_id=p.tenant_id AND a.is_simulated=TRUE)";
+        var asOf=time.now().withOffsetSameInstant(ZoneOffset.UTC);
+        boolean customer="customer".equals(identity.audience());
+        var visible=AlarmChangeVisibility.filter(scopes,identity.user().id(),"pub",customer);
+        var pendingScope=AlarmChangeVisibility.filter(scopes,identity.user().id(),"p",customer);
         var stateArgs=new ArrayList<Object>();stateArgs.add(tenant);stateArgs.addAll(visible.bindings());stateArgs.addAll(pendingScope.bindings());stateArgs.add(tenant);
         var state=jdbc.queryForObject("WITH publications AS (SELECT COUNT(*) AS source_count,COALESCE(MAX(publication_sequence),0) AS source_max FROM alarm_change_outbox WHERE tenant_id=? AND publication_sequence IS NOT NULL) "+
             "SELECT h.stream_id,COALESCE(h.last_sequence,0) AS source_head,publications.source_count,publications.source_max,"+
-            "(SELECT COUNT(*) FROM alarm_change_outbox pub WHERE pub.tenant_id=target.tenant_id AND pub.publication_sequence IS NOT NULL"+visible.and()+realChange+") AS published_head,"+
-            "(SELECT COUNT(*) FROM alarm_change_outbox p WHERE p.tenant_id=target.tenant_id AND p.publication_sequence IS NULL"+pendingScope.and()+realPending+") AS pending_count "+
+            "(SELECT COUNT(*) FROM alarm_change_outbox pub WHERE pub.tenant_id=target.tenant_id AND pub.publication_sequence IS NOT NULL"+visible.and()+") AS published_head,"+
+            "(SELECT COUNT(*) FROM alarm_change_outbox p WHERE p.tenant_id=target.tenant_id AND p.publication_sequence IS NULL"+pendingScope.and()+") AS pending_count "+
             "FROM (SELECT CAST(? AS VARCHAR(64)) AS tenant_id) target CROSS JOIN publications LEFT JOIN alarm_change_heads h ON h.tenant_id=target.tenant_id",
             (rs,n)->new State(rs.getString("stream_id"),rs.getLong("published_head"),rs.getLong("pending_count"),rs.getLong("source_head"),rs.getLong("source_count"),rs.getLong("source_max")),stateArgs.toArray());
         if(state.head()<0||state.pending()<0||(state.stream()==null&&state.head()!=0)||state.sourceHead()!=state.sourceCount()||state.sourceHead()!=state.sourceMax())throw incomplete();
@@ -47,7 +48,7 @@ public class AlarmChangeQueries {
         var start=normalize(supplied,state);var end=target==null?head:normalize(target,state);
         if(start.sequence()>end.sequence())throw new ApiError(400,"CURSOR_RANGE_INVALID","变更游标范围无效");
         var itemArgs=new ArrayList<Object>();itemArgs.add(tenant);itemArgs.addAll(visible.bindings());itemArgs.add(start.sequence());itemArgs.add(end.sequence());itemArgs.add(pagination.size());
-        var items=jdbc.query("WITH visible AS (SELECT pub.id,ROW_NUMBER() OVER (ORDER BY pub.publication_sequence) AS visible_sequence FROM alarm_change_outbox pub WHERE pub.tenant_id=? AND pub.publication_sequence IS NOT NULL"+visible.and()+realChange+") SELECT id,visible_sequence FROM visible WHERE visible_sequence>? AND visible_sequence<=? ORDER BY visible_sequence LIMIT ?",(rs,n)->new Item(rs.getString("id"),Long.toString(rs.getLong("visible_sequence")),"ALARM_CHANGED"),itemArgs.toArray());
+        var items=jdbc.query("WITH visible AS (SELECT pub.id,ROW_NUMBER() OVER (ORDER BY pub.publication_sequence) AS visible_sequence FROM alarm_change_outbox pub WHERE pub.tenant_id=? AND pub.publication_sequence IS NOT NULL"+visible.and()+") SELECT id,visible_sequence FROM visible WHERE visible_sequence>? AND visible_sequence<=? ORDER BY visible_sequence LIMIT ?",(rs,n)->new Item(rs.getString("id"),Long.toString(rs.getLong("visible_sequence")),"ALARM_CHANGED"),itemArgs.toArray());
         int expectedSize=(int)Math.min((long)pagination.size(),end.sequence()-start.sequence());if(items.size()!=expectedSize)throw incomplete();
         long next=start.sequence();for(var item:items){if(next==Long.MAX_VALUE||!item.sequence().equals(Long.toString(++next)))throw incomplete();}
         var nextPosition=new AlarmChangeCursor.Position(tenant,identity.audience(),session,state.stream(),next);

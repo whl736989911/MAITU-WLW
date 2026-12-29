@@ -90,9 +90,14 @@ public class HikvisionCallbackWorker {
                 if(!record.isObject()){rejected=true;error="INVALID_PUSH_RECORD";continue;}
                 String resource=HikvisionIngestion.text(record,resourceField);
                 if(resource==null){rejected=true;error="RESOURCE_ID_MISSING";continue;}
-                if(jdbc.queryForObject("SELECT COUNT(*) FROM hikvision_discovered_devices WHERE external_id=? AND model=?",Long.class,resource,receipt.model())!=1){
-                    partial=true;error="RESOURCE_NOT_DISCOVERED";continue;
+                var models=jdbc.queryForList("SELECT model FROM hikvision_discovered_devices WHERE external_id=?",String.class,resource);
+                if(models.isEmpty()){
+                    // Unknown resources are kept as pending raw evidence for replay after discovery/binding;
+                    // a resource already known under another model is genuinely outside this receiver scope.
+                    partial=true;if(error==null)error="RESOURCE_NOT_DISCOVERED";
+                    records.add(record);continue;
                 }
+                if(models.stream().noneMatch(receipt.model()::equals)){partial=true;if(error==null)error="RESOURCE_NOT_DISCOVERED";continue;}
                 records.add(record);
             }
             if(!records.isEmpty()){

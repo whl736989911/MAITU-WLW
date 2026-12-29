@@ -31,27 +31,12 @@ V1..V16原字节保留，五表初始全空；仅对精确protected bootstrap-ad
 
 ## 权限与API（管理端，X-Tenant-Id）
 
-新增PLATFORM `sim-expiry:read`、`sim-expiry:handle`、`sim-expiry:write`。读需read+grant，handling需read+handle，配置/收件范围/扫描需read+write。当前有资格且登记为收件人的read用户只查看/标记自己收到的轮次；有handle或write的read用户可管理当前单位所有轮次，但未登记不会成为自动提醒收件人。客户无入口无权限。fresh安全和密码先于幂等重放；存储坏回执503。
+新增PLATFORM `sim-expiry:read`、`sim-expiry:handle`、`sim-expiry:write`。读需read+grant，handling需read+handle，配置/收件范围/扫描需read+write。当前有资格且登记为收件人的read用户只查看/标记自己收到的轮次；有handle或write的read用户可管理当前单位所有轮次，但未登记不会成为自动提醒收件人。客户无入口无权限。当前会话与授权核验先于幂等重放；存储坏回执503。
 
-所有成功JSON 200；分页精确items,total,page,size,pages。timestamp输出fixed6 UTC，日期YYYY-MM-DD。输入局部strictJSON拒重复/漏/未知键、负零/decimal/exponent/string integer、坏UTF16/控制符、尾JSON、写query、非JSON内容。opaque用户/设备ID精确保留，不trim变另一身份；reason最多现有Limits.MAX_CHANGE_REASON_LENGTH，保完整原文，拒仅空白（配置保存可空，处理/重开必需非空）。
-
-| 方法 | /api/management/sim-expiry下路径 | 输入/输出 |
-|---|---|---|
-| GET | /config | 需read+write；Config: tenant_id,enabled,timezone,lead_days,repeat_interval_days,repeat_count,revision,updated_at |
-| PUT | /config | enabled,timezone,lead_days,repeat_interval_days,repeat_count,expected_revision,reason,actor_password → Config；Idempotency-Key必需 |
-| GET | /recipients?page&size | Page<Recipient>；仅write；Recipient: user_id,added_at,eligible（资格现查，不暴露姓名/密码/目录） |
-| POST | /recipients | user_id,actor_password → Recipient；原key重放、相同user新key已在范围返回原登记 |
-| DELETE | /recipients/{user_id} | actor_password → Removal: user_id,removed；已不存在返回removed=false；Idempotency-Key必需 |
-| GET | /rounds?state&page&size | Page<Round>；state可选OPEN/HANDLED/SUPERSEDED，expires_on ASC,id ASC |
-| POST | /scan | actor_password → Scan: today(nullable关闭),created,repeated,superseded；原key重放不重扫 |
-| POST | /rounds/{id}/read | actor_password → ReadReceipt: round_id,user_id,read_at；read+有效收件资格或处理/配置权，原key幂等 |
-| POST | /rounds/{id}/handle | reason,expected_revision,actor_password → Round（包括read_by_me/read_at） |
-| POST | /rounds/{id}/reopen | reason,expected_revision,actor_password → 新Round；原key始终重放同新轮 |
-
-Round精确字段：id,tenant_id,target_kind,target_id,expires_on,generation,state,revision,reminder_count,last_reminded_on,opened_at,handled_at,handled_by,handle_reason,reopened_from,reopen_reason,read_by_me,read_at。handle/reopen原回执的read字段是原提交快照，不承诺当前已读。所有写有Idempotency-Key；密码不进fingerprint/回执/日志/审计。跨单位/不存在404、权限403、CAS REVISION_CONFLICT/状态SIM_EXPIRY_STATE_CONFLICT 409、损坏SIM_EXPIRY_READ_UNCONFIRMED/SIM_EXPIRY_CONFIG_UNCONFIRMED 503、耗尽SIM_EXPIRY_REVISION_EXHAUSTED 409。
+请求体见 [SimExpiryInputs](../backend/src/main/java/com/fireplatform/simexpiry/SimExpiryInputs.java)，接口见 [SimExpiryController](../backend/src/main/java/com/fireplatform/simexpiry/SimExpiryController.java)。收件人已读不等于整轮已处理；重开产生新轮。相同幂等键返回原提交快照，当前状态须重读。
 
 ## 界面与真实出口
 
-管理端lazy“到期提醒”页，客户无入口，只写权不暗得read；初始0新请求，明确查询读取轮次/配置/收件范围。不填任何提前量/时区/重复默认值；停用保留配置可见。每用户已读与全轮已处理明确分列，处理/重开理由、密码、二次确认、原key未知重试；409须显式重读，新scope/account/page/自助改密即销毁全部草稿/密码/意图，迟到body/reject/finally不能影响新owner；401仅当前owner清会话，403/404仅feature清范围。按钮按显式handle/write分别控制；返回回执不冒当前状态，不自动业务轮询。
+管理端lazy“到期提醒”页，客户无入口，只写权不暗得read；初始0新请求，明确查询读取轮次/配置/收件范围。不填任何提前量/时区/重复默认值；停用保留配置可见。每用户已读与全轮已处理明确分列，处理/重开理由、二次确认、原key未知重试；409须显式重读，新scope/account/page/自助改密即销毁全部草稿/意图，迟到body/reject/finally不能影响新owner；401仅当前owner清会话，403/404仅feature清范围。按钮按显式handle/write分别控制；返回回执不冒当前状态，不自动业务轮询。
 
-验收：行为测试覆盖双来源、时区边界、禁用/配置/有效资格、漏扫单条、并发幂等、读状态独立、处理结束整轮、新代次保历史、到期日变更、CAS/原key/密码/当前撤权/坏回执、事务失败回滚；保旧697+800实际case，历史迁移测试pin16，当前全表精确59，不删除表过滤或放时限。Linux完整新包、H2/PG17真实API/Chrome与新原图，历史46+N03两存储新向量、退出资源清点、四旧Linux根/七历史包保护、文档来源闭合；未真验不称N03完成。
+验收须覆盖通知对象资格变化、时区边界、漏扫、幂等重放、撤权、坏回执与事务回滚。

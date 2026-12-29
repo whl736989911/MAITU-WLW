@@ -42,18 +42,28 @@ public class DeviceManagementService {
             UUID.randomUUID().toString(),device,tenant,action,from,placeName(tenant,from),to,placeName(tenant,to),before,after,actor.user().id(),OffsetDateTime.now(clock));
     }
     @Transactional public DeviceQueryService.DeviceRow register(AuthService.Identity actor,String tenant,String key,DeviceInputs.Register in,String request,String audience) {
+        return registerAsset(actor,tenant,key,in,request,audience,null);
+    }
+    DeviceQueryService.DeviceRow registerAsset(AuthService.Identity actor,String tenant,String key,DeviceInputs.Register in,String request,String audience,String replacedId) {
         begin(actor,tenant,"device:write",audience,key);
         String systemType=classification(in.systemType(),"所属系统"),deviceCategory=classification(in.deviceCategory(),"设备类别");
         String placeId=in.placeId();
         if(placeId==null || placeId.isBlank()) throw ApiError.bad("必须选择安装位置");
         if(placeId.length()>64 || jdbc.queryForObject("SELECT COUNT(*) FROM places WHERE id=? AND tenant_id=? AND archived_at IS NULL",Long.class,placeId,tenant)==0) throw ApiError.bad("安装位置不存在、不属于当前单位或已归档");
         scopes.requirePlace(actor.user().id(),tenant,placeId);
-        String hash=idem.fingerprint(List.of(tenant,in.name(),in.deviceEui(),in.address(),placeId,in.productVersionId(),systemType==null?"":systemType,deviceCategory==null?"":deviceCategory)); var replay=idem.replay(actor.user().id(),"device-register",key,hash,DeviceQueryService.DeviceRow.class); if(replay!=null) return replay;
+        String hash=idem.fingerprint(List.of(tenant,in.name(),in.deviceEui(),in.address(),placeId,in.productVersionId(),systemType==null?"":systemType,deviceCategory==null?"":deviceCategory));
+        if(in.pointId()!=null) hash=idem.fingerprint(List.of(tenant,in));
+        var replay=idem.replay(actor.user().id(),"device-register",key,hash,DeviceQueryService.DeviceRow.class); if(replay!=null) return replay;
         var version=catalog.requireAvailableForNewUse(in.productVersionId());
         if(jdbc.queryForObject("SELECT COUNT(*) FROM devices WHERE device_eui=? AND identity_slot='ACTIVE'",Long.class,in.deviceEui())!=0) throw ApiError.conflict("DEVICE_EUI_CONFLICT","设备标识已被使用");
         String id=UUID.randomUUID().toString();
-        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,system_type,device_category,ownership_from) VALUES (?,?,?,?,?,?,?,'UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?,?,?)",id,tenant,in.name(),in.deviceEui(),version.model(),in.address(),placeId,version.productId(),version.id(),version.productName(),version.versionNumber(),systemType,deviceCategory,OffsetDateTime.now(clock));
+        var registeredAt=OffsetDateTime.now(clock);
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,place_id,physical_state,is_simulated,product_id,product_version_id,product_name,version_number,revision,integration_state,system_type,device_category,ownership_from) VALUES (?,?,?,?,?,?,?,'UNKNOWN',FALSE,?,?,?,?,0,'PENDING_INTEGRATION',?,?,?)",id,tenant,in.name(),in.deviceEui(),version.model(),in.address(),placeId,version.productId(),version.id(),version.productName(),version.versionNumber(),systemType,deviceCategory,registeredAt);
         placeHistory(actor,tenant,id,"REGISTER",null,placeId,null,0);
+        if(replacedId==null) {
+            InstallationHistory.attach(jdbc,tenant,id,actor.user().id(),registeredAt,in.pointId(),in.pointRevision(),Boolean.TRUE.equals(in.confirmAdd()));
+            FieldMaintenance.added(jdbc,actor.user().id(),tenant,id);
+        }
         history(actor,tenant,id,null,version.id(),"REGISTER"); var result=queries.device(actor.user().id(),tenant,id,false); save(actor,tenant,"device-register",key,hash,result,id,request); return result;
     }
     @Transactional public DeviceQueryService.DeviceRow edit(AuthService.Identity actor,String tenant,String id,String key,DeviceInputs.Edit in,String request,String audience) {
@@ -69,6 +79,7 @@ public class DeviceManagementService {
         String hash=idem.fingerprint(List.of(tenant,id,in.name(),in.address(),placeId,in.expectedRevision(),systemType==null?"":systemType,deviceCategory==null?"":deviceCategory)); var replay=idem.replay(actor.user().id(),"device-edit",key,hash,DeviceQueryService.DeviceRow.class); if(replay!=null) return replay;
         revision(current,in.expectedRevision());var access=scopes.predicate(actor.user().id(), "devices.tenant_id", "devices.id");var editArgs=new java.util.ArrayList<Object>();editArgs.add(in.name());editArgs.add(in.address());editArgs.add(placeId);editArgs.add(systemType);editArgs.add(deviceCategory);editArgs.add(id);editArgs.add(tenant);editArgs.add(in.expectedRevision());editArgs.addAll(access.bindings());int changed=jdbc.update("UPDATE devices SET name=?,address=?,place_id=?,system_type=?,device_category=?,revision=revision+1 WHERE id=? AND tenant_id=? AND revision=?"+access.and(),editArgs.toArray());
         if(changed!=1) throw ApiError.conflict("REVISION_CONFLICT","设备已更新，请刷新");
+        if(moving || !java.util.Objects.equals(current.address(),in.address())) InstallationHistory.sync(jdbc,tenant,id,actor.user().id(),OffsetDateTime.now(clock));
         if(!java.util.Objects.equals(current.placeId(),placeId)) placeHistory(actor,tenant,id,"MOVE",current.placeId(),placeId,current.revision(),current.revision()+1);
         var result=queries.device(actor.user().id(),tenant,id,false); save(actor,tenant,"device-edit",key,hash,result,id,request); return result;
     }
@@ -139,6 +150,7 @@ public class DeviceManagementService {
                 var access=scopes.predicate(actor.user().id(),"devices.tenant_id","devices.id");var args=new java.util.ArrayList<Object>();
                 args.add(placeId);args.add(device.id());args.add(tenant);args.add(device.revision());args.addAll(access.bindings());
                 if(jdbc.update("UPDATE devices SET place_id=?,revision=revision+1 WHERE id=? AND tenant_id=? AND revision=?"+access.and(),args.toArray())!=1) throw ApiError.conflict("REVISION_CONFLICT","所选设备已更新，请刷新");
+                InstallationHistory.sync(jdbc,tenant,device.id(),actor.user().id(),OffsetDateTime.now(clock));
                 placeHistory(actor,tenant,device.id(),"MOVE",device.placeId(),placeId,device.revision(),device.revision()+1);
                 changed.add(queries.device(actor.user().id(),tenant,device.id(),false));
             } else changed.add(device);

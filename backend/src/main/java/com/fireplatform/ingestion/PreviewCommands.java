@@ -15,13 +15,14 @@ public class PreviewCommands {
     public PreviewCommands(JdbcTemplate jdbc,IngestionGuard guard,MessageQueries messages,PublishedMessageNormalizer normalizer,IdempotencyStore idem,AuditService audit,Clock clock) { this.jdbc=jdbc; this.guard=guard; this.messages=messages; this.normalizer=normalizer; this.idem=idem; this.audit=audit; this.clock=clock; }
     @Transactional public IngestionModels.PreviewResult preview(AuthService.Identity actor,String tenant,String id,String key,IngestionInputs.Preview in,String request) {
         guard.begin(actor,tenant,"messages:preview",key,false); var raw=messages.raw(actor.user().id(),tenant,id,true); IngestionLimits.text(in.reason(),1000);
+        var payload=raw.requirePayload();
         String hash=idem.fingerprint(List.of(tenant,id,in.expectedRevision(),in.reason()));
         var replay=idem.replay(actor.user().id(),"message-preview",key,hash,IngestionModels.PreviewReference.class);
         if(replay!=null) return new IngestionModels.PreviewResult(replay.message(),messages.preview(actor.user().id(),tenant,id,replay.previewId(),guard.raw(actor)));
         if(raw.summary().revision()!=in.expectedRevision()) throw ApiError.conflict("REVISION_CONFLICT","预览投影已更新，请刷新");
         if(raw.summary().productVersionId()==null || !raw.summary().bindingState().equals("BOUND")) throw ApiError.conflict("CAPTURED_VERSION_REQUIRED","捕获时未绑定版本的报文暂不能预览");
         PublishedMessageNormalizer.Normalized normalized;
-        try { normalized=normalizer.normalize(raw.summary().productVersionId(),IngestionLimits.decode(raw.payload())); }
+        try { normalized=normalizer.normalize(raw.summary().productVersionId(),IngestionLimits.decode(payload)); }
         catch(ApiError e) { if(e.status==404 || e.status==409) throw ApiError.conflict("CAPTURED_VERSION_UNAVAILABLE","捕获版本不可用于历史预览"); throw e; }
         var reported=IngestionLimits.reported(raw.summary().reportedAt()); String preview=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO message_previews(id,raw_message_id,tenant_id,product_version_id,event_type,battery_percent,readings_json,diagnostics_json,reported_at_iso,time_quality,raw_event_json,created_at,actor_id,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",preview,id,tenant,raw.summary().productVersionId(),normalized.eventType(),normalized.batteryPercent(),idem.json(normalized.readings()),idem.json(normalized.diagnostics()),reported.value()==null ? null : reported.value().toString(),reported.quality(),idem.json(normalized.rawEvent()),OffsetDateTime.now(clock),actor.user().id(),in.reason());

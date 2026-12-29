@@ -1,9 +1,7 @@
 package com.fireplatform.shared;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,7 +13,13 @@ public class ScopeFilter {
     public record Clause(String sql, List<Object> bindings) {
         public String and() { return sql == null ? "" : " AND (" + sql + ")"; }
     }
-    public record Selection(List<String> tenantIds, List<String> placeIds, boolean empty) {
+    public record Selection(List<String> tenantIds, List<String> placeIds, boolean empty, String eventPointId) {
+        public Selection(List<String> tenantIds, List<String> placeIds, boolean empty) { this(tenantIds, placeIds, empty, null); }
+        public Selection atPoint(String pointId) {
+            if (pointId == null) return this;
+            if (pointId.isBlank() || pointId.length() > 64) throw ApiError.bad("安装点编号无效");
+            return new Selection(tenantIds, placeIds, empty, pointId);
+        }
         public Selection {
             tenantIds = tenantIds == null ? List.of() : List.copyOf(tenantIds);
             placeIds = placeIds == null ? List.of() : List.copyOf(placeIds);
@@ -27,7 +31,8 @@ public class ScopeFilter {
         public static Selection none() { return NONE; }
         public static Selection all() { return ALL; }
     }
-    public record PlaceEdge(String id, String parent) { }
+    private static final int MAX_SUBTREE = 10_000;
+    private static final int PARENT_BATCH = 256;
 
     private final JdbcTemplate jdbc;
     public ScopeFilter(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -62,62 +67,138 @@ public class ScopeFilter {
 
     /** Tree filtering only; callers also apply their existing DeviceAccessScope policy. */
     public Clause devices(String actorId, String alias, String tenant, Selection selection) {
-        if (selection.empty()) return new Clause("1=0", List.of());
-        var units = units(actorId, alias, "tenant_id", tenant, Selection.all());
-        var tree = clause(alias, selection.tenantIds(), selection.placeIds());
-        if (tree.sql() == null) return units;
-        var args = new ArrayList<Object>(units.bindings());
-        args.addAll(tree.bindings());
-        return new Clause("(" + units.sql() + ") AND (" + tree.sql() + ")", List.copyOf(args));
+        return resolve(selection).devices(actorId, alias, tenant);
+    }
+
+    public Resolved resolve(Selection selection) {
+        return new Resolved(selection);
     }
 
     /** Empty tenant and place selections mean no additional filter. */
     public Clause clause(String alias, List<String> tenantIds, List<String> placeIds) {
-        var tenants = tenantIds == null ? List.<String>of() : tenantIds;
-        var places = placeIds == null ? List.<String>of() : placeIds;
-        if (tenants.isEmpty() && places.isEmpty()) return new Clause(null, List.of());
-        if (tenants.size() > 100 || places.size() > 200) throw ApiError.bad("范围筛选超过上限");
-        var sql = new StringBuilder();
-        var args = new ArrayList<Object>();
-        if (!tenants.isEmpty()) {
-            sql.append(alias).append(".tenant_id IN (").append(String.join(",", Collections.nCopies(tenants.size(), "?"))).append(')');
-            args.addAll(tenants);
-        }
-        if (!places.isEmpty()) {
-            var expanded = expandPlaces(places);
-            if (sql.length() > 0) sql.append(" OR ");
-            if (expanded.isEmpty()) sql.append("1=0");
-            else {
-                sql.append(alias).append(".place_id IN (").append(String.join(",", Collections.nCopies(expanded.size(), "?"))).append(')');
-                args.addAll(expanded);
-            }
-        }
-        return new Clause("(" + sql + ")", args);
+        return resolve(new Selection(tenantIds, placeIds)).clause(alias);
     }
 
-    /** Correlated filter for alarm/event rows whose device is referenced by another alias. */
     public Clause alarmDevices(String alarmAlias, List<String> tenantIds, List<String> placeIds) {
-        var inner = clause("__scope_device", tenantIds, placeIds);
-        if (inner.sql() == null) return inner;
-        return new Clause("EXISTS (SELECT 1 FROM devices __scope_device WHERE __scope_device.tenant_id=" + alarmAlias
-            + ".tenant_id AND __scope_device.id=" + alarmAlias + ".device_id AND " + inner.sql() + ")", inner.bindings());
+        return resolve(new Selection(tenantIds, placeIds)).alarmDevices(alarmAlias);
+    }
+
+    /** Occurrence-snapshot selection: new facts match their recorded place; legacy facts keep current device placement. */
+    public Clause historyEvents(String alias, List<String> tenantIds, List<String> placeIds) {
+        return resolve(new Selection(tenantIds, placeIds)).historyEvents(alias);
+    }
+
+    public Clause historyEvents(String alias, Selection selection) {
+        return resolve(selection).historyEvents(alias);
+    }
+
+    /** One read's tree expansion, reusable across aliases. Never cache it across requests. */
+    public final class Resolved {
+        private final Selection selection;
+        private final List<String> selectedTenants;
+        private final List<String> expanded;
+
+        private Resolved(Selection selection) {
+            this.selection = selection;
+            selectedTenants = selection.tenantIds();
+            expanded = selection.empty() || selection.placeIds().isEmpty() ? List.of() : expandPlaces(selection.placeIds());
+        }
+
+        public Clause devices(String actorId, String alias, String tenant) {
+            if (selection.empty()) return new Clause("1=0", List.of());
+            var units = units(actorId, alias, "tenant_id", tenant, Selection.all());
+            var tree = clause(alias);
+            if (tree.sql() == null) return units;
+            var args = new ArrayList<>(units.bindings());
+            args.addAll(tree.bindings());
+            return new Clause("(" + units.sql() + ") AND (" + tree.sql() + ")", List.copyOf(args));
+        }
+
+        private Clause clause(String alias) {
+            if (selection.empty()) return new Clause("1=0", List.of());
+            var tenants = selection.tenantIds();
+            if (tenants.isEmpty() && selection.placeIds().isEmpty()) return new Clause(null, List.of());
+            if (tenants.isEmpty() && expanded.isEmpty()) return new Clause("1=0", List.of());
+            var parts = new ArrayList<String>(2);
+            if (!tenants.isEmpty()) parts.add(alias + ".tenant_id IN (" + placeholders(tenants.size()) + ")");
+            if (!expanded.isEmpty()) parts.add(alias + ".place_id IN (" + placeholders(expanded.size()) + ")");
+            var args = new ArrayList<Object>(tenants.size() + expanded.size());
+            args.addAll(tenants);
+            args.addAll(expanded);
+            return new Clause("(" + String.join(" OR ", parts) + ")", args);
+        }
+
+        public Clause alarmDevices(String alarmAlias) {
+            var inner = clause("__scope_device");
+            if (inner.sql() == null || selection.empty()) return inner;
+            return new Clause("EXISTS (SELECT 1 FROM devices __scope_device WHERE __scope_device.tenant_id=" + alarmAlias
+                + ".tenant_id AND __scope_device.id=" + alarmAlias + ".device_id AND " + inner.sql() + ")", inner.bindings());
+        }
+
+        public Clause historyEvents(String alias) {
+            var scope = historyTree(alias + ".tenant_id", alias + ".device_id", alias + ".place_id", alias + ".location_kind");
+            if (selection.eventPointId() == null || selection.empty()) return scope;
+            var args = new ArrayList<Object>();
+            args.add(selection.eventPointId());
+            args.addAll(scope.bindings());
+            return new Clause(alias + ".point_id=?" + scope.and(), List.copyOf(args));
+        }
+
+        private Clause historyTree(String tenantColumn, String deviceColumn, String placeColumn, String stateColumn) {
+            if (selection.empty()) return new Clause("1=0", List.of());
+            if (selectedTenants.isEmpty() && expanded.isEmpty()) return new Clause(null, List.of());
+            var tenants = selectedTenants;
+            var args = new ArrayList<Object>();
+            var snapshot = new StringBuilder();
+            if (!tenants.isEmpty()) {
+                snapshot.append(tenantColumn).append(" IN (").append(placeholders(tenants.size())).append(")");
+                args.addAll(tenants);
+                if (!expanded.isEmpty()) snapshot.append(" OR ");
+            }
+            if (!expanded.isEmpty()) {
+                snapshot.append(placeColumn).append(" IN (").append(placeholders(expanded.size())).append(")");
+                args.addAll(expanded);
+            }
+            var legacy = new StringBuilder();
+            if (!tenants.isEmpty()) {
+                legacy.append("__scope_device.tenant_id IN (").append(placeholders(tenants.size())).append(")");
+                args.addAll(tenants);
+                if (!expanded.isEmpty()) legacy.append(" OR ");
+            }
+            if (!expanded.isEmpty()) {
+                legacy.append("__scope_device.place_id IN (").append(placeholders(expanded.size())).append(")");
+                args.addAll(expanded);
+            }
+            if (snapshot.length() == 0 && legacy.length() == 0) return new Clause("1=0", List.of());
+            return new Clause("((" + stateColumn + " IS NOT NULL AND (" + snapshot + "))"
+                + " OR (" + stateColumn + " IS NULL AND EXISTS (SELECT 1 FROM devices __scope_device WHERE __scope_device.tenant_id="
+                + tenantColumn + " AND __scope_device.id=" + deviceColumn + " AND (" + legacy + "))))", List.copyOf(args));
+        }
+    }
+
+    private static String placeholders(int count) {
+        return String.join(",", Collections.nCopies(count, "?"));
     }
 
     private List<String> expandPlaces(List<String> roots) {
-        var args = new ArrayList<Object>(roots);
-        String where = "SELECT id,parent_place_id FROM places WHERE id IN (" + String.join(",", Collections.nCopies(roots.size(), "?")) + ")";
-        var selected = jdbc.query(where, (rs, n) -> new PlaceEdge(rs.getString(1), rs.getString(2)), args.toArray());
-        var rows = jdbc.query("SELECT id,parent_place_id FROM places", (rs, n) -> new PlaceEdge(rs.getString(1), rs.getString(2)));
-        if (rows.size() > 10000) throw ApiError.bad("位置数量超过筛选上限");
-        var children = new HashMap<String, List<String>>();
-        for (var row : rows) if (row.parent() != null) children.computeIfAbsent(row.parent(), k -> new ArrayList<>()).add(row.id());
-        var result = new LinkedHashSet<String>();
-        var queue = new ArrayDeque<String>();
-        for (var root : selected) queue.add(root.id());
-        while (!queue.isEmpty()) {
-            var id = queue.removeFirst();
-            if (result.add(id)) for (var child : children.getOrDefault(id, List.of())) queue.add(child);
+        var queue = new ArrayList<>(jdbc.queryForList("SELECT id FROM places WHERE id IN (" + placeholders(roots.size()) + ")",
+            String.class, roots.toArray()));
+        var seen = new LinkedHashSet<>(queue);
+        for (int start = 0; start < queue.size();) {
+            int end = Math.min(start + PARENT_BATCH, queue.size());
+            var batch = queue.subList(start, end).toArray();
+            // Match real parent edges only. Context-only legacy parents cannot extend a unit's scope.
+            jdbc.query("SELECT c.id FROM places c JOIN places p ON p.id=c.parent_place_id AND p.tenant_id=c.tenant_id " +
+                    "WHERE c.parent_place_id IN (" + placeholders(batch.length) + ") LIMIT " + (MAX_SUBTREE + 1),
+                rs -> {
+                    String id = rs.getString(1);
+                    if (seen.add(id)) {
+                        if (seen.size() > MAX_SUBTREE) throw ApiError.bad("位置数量超过筛选上限");
+                        queue.add(id);
+                    }
+                }, batch);
+            start = end;
         }
-        return List.copyOf(result);
+        return queue;
     }
 }

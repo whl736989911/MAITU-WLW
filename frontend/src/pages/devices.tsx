@@ -1,16 +1,18 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
-import { Search, SlidersHorizontal, Plus, Pencil, History, GitCompareArrows, Building2, ListChecks, MoveRight, Ellipsis } from 'lucide-react'
+import { ExactDevice } from '@/components/device-lookup'
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { Search, SlidersHorizontal, Plus, Pencil, History, GitCompareArrows, Building2, ListChecks, MoveRight, Ellipsis, MapPin } from 'lucide-react'
 import { api } from '@/lib/api'
 import { deviceBatchApi, type DeviceBatchTarget } from '@/lib/device-batch'
 import { customerAssetsApi, customerDeviceBatchMoveMutation } from '@/lib/customer-assets'
 import { placePath } from '@/lib/place-tree'
 import { useResource } from '@/lib/use-resource'
 import { useSession } from '@/lib/store'
-import { allowedPage, type Device, type PlaceNode, type ScopeUnit } from '@/lib/types'
+import { allowedPage, type Device, type PlaceNode } from '@/lib/types'
+import { defaultDeviceSort, nextDeviceSort, type DeviceColumnKey } from '@/lib/device-sort'
 import { VendorDeviceCreator } from '@/components/vendor-device-creator'
 import type { DeviceEditorState } from '@/components/device-editor'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { DeviceTable, configurableDeviceColumns, defaultDeviceColumns, type DeviceColumnKey } from '@/components/data-tables'
+import { DeviceTable, configurableDeviceColumns, defaultDeviceColumns } from '@/components/data-tables'
 import { PublishedVersionPicker } from '@/components/product-common'
 import { OperationConfirmation, useMutationAction } from '@/components/identity-common'
 import { Card, CardContent } from '@/components/ui/card'
@@ -20,6 +22,8 @@ import { Empty, ErrorNotice, Loading, Pager, RefreshButton } from '@/components/
 import { DataTransferActions } from '@/components/data-transfer-actions'
 import { DeviceTransferAction } from '@/components/device-transfer-action'
 import { DeviceArchiveAction } from '@/components/device-archive-action'
+import { DeviceReplacement, ReplacementQueue } from '@/components/device-replacement'
+import { InstallationLedger } from '@/components/installation-points'
 import { DeviceServicesPanel } from '@/components/device-services-panel'
 import { RegistrationCreator, RegistrationDetailView } from '@/components/device-registration-workspace'
 import { DeviceRegistrationQueue } from '@/components/device-registration-queue'
@@ -28,6 +32,7 @@ import { CustomerWriteGate } from '@/components/customer-asset-write'
 import { PageHelp, RowActions } from '@/components/page-tools'
 import { publishObjectChange, useObjectRevision } from '@/lib/object-events'
 const DeviceEditor = lazy(() => import('@/components/device-editor').then(m => ({ default: m.DeviceEditor })))
+const UnitProfile = lazy(() => import('@/components/unit-profile').then(m => ({ default: m.UnitProfile })))
 const DeviceDetail = lazy(() => import('@/components/device-detail').then(m => ({ default: m.DeviceDetail })))
 const DeviceWorkbench = lazy(() => import('@/components/device-workbench').then(m => ({ default: m.DeviceWorkbench })))
 const HikvisionPendingDevices = lazy(() => import('@/components/hikvision-pending-devices').then(m => ({ default: m.HikvisionPendingDevices })))
@@ -39,14 +44,20 @@ export function DevicesPage() {
 function DevicesContent() {
   const session = useSession(), { audience, permissions } = session
   const [advanced, setAdvanced] = useState(false)
+  const [pointsView, setPointsView] = useState(false)
   const [notice, setNotice] = useState('')
+  const [replacing, setReplacing] = useState<Device | null>(null)
   const [newDeviceOpen, setNewDeviceOpen] = useState(false)
   const [newDeviceMode, setNewDeviceMode] = useState<'manual' | 'import'>('manual')
   const [sourceCreatorOpen, setSourceCreatorOpen] = useState(false)
   const [registrationOpen, setRegistrationOpen] = useState(false)
   const [registrationId, setRegistrationId] = useState<string | null>(null)
   const [queueOpen, setQueueOpen] = useState(false)
-  function openDetail(device: { id: string; tenant_id?: string }) { setSelectedDetail({ id: device.id, tenantId: device.tenant_id }) }
+  const returnScroll = useRef<number | null>(null)
+  function openDetail(device: { id: string; tenant_id?: string }) {
+    returnScroll.current = window.scrollY
+    setSelectedDetail({ id: device.id, tenantId: device.tenant_id })
+  }
   function closeDetail() { setSelectedDetail(null) }
   const management = audience === 'management'
   const canWrite = permissions.includes('device:write')
@@ -58,56 +69,69 @@ function DevicesContent() {
   const [serviceDevice, setServiceDevice] = useState<{ id: string; tenantId?: string; name?: string | null } | null>(null)
   const close = () => setEditor(null)
   const [page, setPage] = useState(1)
+  const [sort, setSort] = useState(defaultDeviceSort)
   const [size, setSize] = useState<number | undefined>(undefined)
   const [draft, setDraft] = useState('')
   const [keyword, setKeyword] = useState('')
   const [field, setField] = useState('')
   const [placeId, setPlaceId] = useState('')
-  const [tenantFilter, setTenantFilter] = useState('')
-  const scopeTenantIds = useSession(s => s.scopeTenantIds), scopePlaceIds = useSession(s => s.scopePlaceIds)
-  const effectiveTenantScope = scopeTenantIds.length || scopePlaceIds.length ? scopeTenantIds : undefined
-  const effectivePlaceScope = scopeTenantIds.length || scopePlaceIds.length ? scopePlaceIds : undefined
-  const canReadTenants = management && permissions.includes('tenants:read')
-  const tenants = useResource('device-filter-tenants', signal => api.tenants(signal), canReadTenants)
-  const canReadPlaces = permissions.includes('units:read')
-  const placeTree = useResource('device-ledger-place-options', signal => api.scopeTree(signal), !advanced && canReadPlaces && management)
+  const [profile, setProfile] = useState<{ id: string; name: string } | null>(null)
+  const { scopeTenantIds, scopePlaceIds } = session
+  const scopeKey = JSON.stringify([scopeTenantIds, scopePlaceIds])
+  const [previousScope, setPreviousScope] = useState(scopeKey)
+  // Reset before effects run: never request the previous page of a new scope or remount open editors.
+  if (previousScope !== scopeKey) {
+    setPreviousScope(scopeKey)
+    setPage(1)
+    if (selectedDevices.size) setSelectedDevices(new Map())
+  }
+  const emptyScope = management && session.scopeInitialized && !scopeTenantIds.length && !scopePlaceIds.length
+  const canReadPlaces = !management && permissions.includes('units:read')
   const customerPlaceTree = useResource('customer-device-ledger-place-options', signal => customerAssetsApi.scopeTree(signal), !advanced && canReadPlaces && !management)
-  const placeOptions: PlaceNode[] = management
-    ? (placeTree.data ?? []).flatMap((unit: ScopeUnit) => unit.places)
-    : (customerPlaceTree.data ?? []).flatMap(unit => unit.places)
-  const filteredPlaceOptions = placeOptions.filter(place => !tenantFilter || place.tenant_id === tenantFilter)
+  const filteredPlaceOptions = (customerPlaceTree.data ?? []).flatMap(unit => unit.places)
   const [columnOpen, setColumnOpen] = useState(false)
   const [connectivity, setConnectivity] = useState(''), [physicalState, setPhysicalState] = useState(''), [systemType, setSystemType] = useState(''), [deviceCategory, setDeviceCategory] = useState('')
   const [columns, setColumns] = useState<DeviceColumnKey[]>(() => {
+    const defaults: DeviceColumnKey[] = management ? [...defaultDeviceColumns, 'unit'] : defaultDeviceColumns
     try {
       const stored: unknown = JSON.parse(localStorage.getItem('fire.device.columns') || '[]')
       const saved = Array.isArray(stored) ? configurableDeviceColumns.map(c => c.key).filter(key => stored.includes(key)) : []
-      return saved.length ? saved : defaultDeviceColumns
-    } catch { return defaultDeviceColumns }
+      return saved.length ? saved : defaults
+    } catch { return defaults }
   })
-  const eventRevision = useObjectRevision('events'), notificationRevision = useObjectRevision('notifications')
-  const devices = useResource(`devices:${page}:${size}:${keyword}:${field}:${placeId}:${tenantFilter}:${connectivity}:${physicalState}:${systemType}:${deviceCategory}:${effectiveTenantScope?.join(',')}:${effectivePlaceScope?.join(',')}:${eventRevision}:${notificationRevision}`, signal => api.devices(page, keyword, size, signal, field, placeId, tenantFilter || undefined, effectiveTenantScope, effectivePlaceScope, { connectivity, physical_state: physicalState, system_type: systemType, device_category: deviceCategory }), !advanced)
-  useEffect(() => { setPage(1); setSelectedDevices(new Map()) }, [scopeTenantIds.join(','), scopePlaceIds.join(',')])
+  const deviceRevision = useObjectRevision('devices'), eventRevision = useObjectRevision('events'), notificationRevision = useObjectRevision('notifications')
+  const devices = useResource(`devices:${page}:${size}:${keyword}:${field}:${placeId}:${connectivity}:${physicalState}:${systemType}:${deviceCategory}:${scopeKey}:${deviceRevision}:${eventRevision}:${notificationRevision}:${sort.column}:${sort.direction}`,
+    signal => api.devices(page, keyword, size, signal, field, placeId, undefined, session.scopeInitialized ? scopeTenantIds : undefined, session.scopeInitialized ? scopePlaceIds : undefined, { connectivity, physical_state: physicalState, system_type: systemType, device_category: deviceCategory }, sort), !advanced && !pointsView && !emptyScope)
+  useLayoutEffect(() => {
+    if (selectedDetail || devices.loading || returnScroll.current === null) return
+    window.scrollTo(0, returnScroll.current)
+    returnScroll.current = null
+  }, [selectedDetail, devices.loading])
   function search(event: FormEvent) { event.preventDefault(); setPage(1); setSelectedDevices(new Map()); setKeyword(draft.trim()) }
-  function resetSearch() { setDraft(''); setKeyword(''); setField(''); setPlaceId(''); setTenantFilter(''); setConnectivity(''); setPhysicalState(''); setSystemType(''); setDeviceCategory(''); setSelectedDevices(new Map()); setPage(1) }
+  function sortBy(column: DeviceColumnKey) { setSort(current => nextDeviceSort(current, column)); setPage(1); setSelectedDevices(new Map()) }
+  function resetSearch() { setDraft(''); setKeyword(''); setField(''); setPlaceId(''); setConnectivity(''); setPhysicalState(''); setSystemType(''); setDeviceCategory(''); setSelectedDevices(new Map()); setPage(1) }
   function saveColumns(next: DeviceColumnKey[]) { setColumns(next); try { localStorage.setItem('fire.device.columns', JSON.stringify(next)) } catch {} }
   function toggleColumn(key: DeviceColumnKey, checked: boolean) { if (checked) saveColumns([...columns, key]); else if (columns.length > 1) saveColumns(columns.filter(value => value !== key)) }
   function showAllColumns() { saveColumns(configurableDeviceColumns.map(c => c.key)) }
   function switchMode(next: boolean) { closeDetail(); setEditor(null); setSelectedDevices(new Map()); setNotice(''); setPage(1); setSize(undefined); setDraft(''); setKeyword(''); setAdvanced(next) }
   function selectDevice(device: Device, checked: boolean) { setSelectedDevices(current => { const next = new Map(current); if (checked) next.set(device.id, device); else next.delete(device.id); return next }) }
   function selectPage(items: Device[], checked: boolean) { setSelectedDevices(current => { const next = new Map(current); for (const device of items) { if (checked) next.set(device.id, device); else next.delete(device.id) } return next }) }
+  if (pointsView) return <InstallationLedger onBack={() => { setPointsView(false); devices.refresh() }} onChanged={() => { devices.refresh(); useSession.getState().refreshScopeTree() }}/>
   if (advanced) return <Suspense fallback={<Loading/>}><DeviceWorkbench back={() => switchMode(false)} /></Suspense>
+  if (selectedDetail) return <Suspense fallback={<Loading/>}><DeviceDetail deviceId={selectedDetail.id} tenantId={selectedDetail.tenantId} close={closeDetail} onRemoved={message => { closeDetail(); setSelectedDevices(new Map()); setNotice(message); useSession.getState().refreshScopeTree() }} onEdit={device => { closeDetail(); setSelectedDevices(new Map()); setEditor({ mode: 'edit', device }) }}/></Suspense>
   return <section className="device-ledger" aria-labelledby="device-ledger-title">
+    {profile && <Suspense fallback={<Loading/>}><UnitProfile {...profile} close={() => setProfile(null)}/></Suspense>}
     <div className="page-heading device-ledger-heading">
       <div><h1 id="device-ledger-title">设备资产台账</h1></div>
       <div className="heading-actions">
       {canWrite && <Button onClick={() => { setNewDeviceMode('manual'); setNewDeviceOpen(true); setSourceCreatorOpen(management); setRegistrationOpen(false) }}><Plus/>新增设备</Button>}
       {management && canWrite && <Button type="button" variant="outline" onClick={() => { setNewDeviceMode('import'); setNewDeviceOpen(true); setSourceCreatorOpen(true); setRegistrationOpen(false) }}>批量导入设备</Button>}
+      {management && <Button type="button" variant="outline" onClick={() => { setSelectedDevices(new Map()); setPointsView(true) }}><MapPin/>点位与库存</Button>}
       <RefreshButton onClick={devices.refresh}/>
       <RowActions label="设备列表工具" text="设备工具" closeOnClick={false}>
         {management && canWrite && <Button type="button" variant="outline" onClick={() => setQueueOpen(value => !value)}>待完成接入</Button>}
         <PageHelp title="设备资产台账说明">资产台账展示真实设备记录，与实时监测、报警处理分开。未知字段显示「未上报」；电量未上报不会显示为 0%。无归属位置的历史设备保留原状态，需显式选择真实位置才能修复或迁移。</PageHelp>
-        {session.scopeInitialized && <DataTransferActions kind="DEVICES" filters={{ unit_ids: scopeTenantIds.join(','), place_ids: scopePlaceIds.join(','), keyword, field, place_id: placeId, tenant_id: tenantFilter, connectivity, physical_state: physicalState, system_type: systemType, device_category: deviceCategory }} selectedIds={[...selectedDevices.keys()]} onCompleted={result => { if ('plan_id' in result) { devices.refresh(); setSelectedDevices(new Map()); setNotice('设备导入已提交；请查看逐行结果，提交不代表全部成功。') } }}/>}
+        {session.scopeInitialized && <DataTransferActions kind="DEVICES" filters={{ unit_ids: scopeTenantIds.join(','), place_ids: scopePlaceIds.join(','), keyword, field, place_id: placeId, connectivity, physical_state: physicalState, system_type: systemType, device_category: deviceCategory }} selectedIds={[...selectedDevices.keys()]} onCompleted={result => { if ('plan_id' in result) { devices.refresh(); setSelectedDevices(new Map()); setNotice('设备导入已提交；请查看逐行结果，提交不代表全部成功。') } }}/>}
         {management && permissions.includes('integrations:read') && <Button type="button" variant="outline" onClick={() => setPendingOpen(true)}><Building2/>接入与待分配</Button>}
         {management && canWrite && <Button type="button" variant="outline" onClick={() => { setNewDeviceOpen(true); setSourceCreatorOpen(false); setRegistrationOpen(true) }}>高级接入登记</Button>}
         <Button type="button" variant="outline" onClick={() => switchMode(true)}><SlidersHorizontal/>打开设备筛选工作台</Button>
@@ -127,6 +151,11 @@ function DevicesContent() {
     {registrationId && <Sheet open={!!registrationId} onOpenChange={open => { if (!open) setRegistrationId(null) }}><SheetContent className="review-sheet sm:max-w-2xl"><SheetHeader className="review-header"><SheetTitle>登记处理</SheetTitle><SheetDescription>云端与本地步骤分离；未知结果按精确序列号或台账dId只读核对。</SheetDescription></SheetHeader><RegistrationDetailView registrationId={registrationId} onChanged={() => { devices.refresh(); useSession.getState().refreshScopeTree(); publishObjectChange('devices') }}/></SheetContent></Sheet>}
     <Sheet open={pendingOpen} onOpenChange={setPendingOpen}><SheetContent className="review-sheet sm:max-w-5xl"><SheetHeader className="review-header"><SheetTitle>接入与待分配设备</SheetTitle><SheetDescription>仅展示真实接入记录。只有明确关联已存在设备后才会完成关联，不自动创建或猜测设备。</SheetDescription></SheetHeader><div className="review-body">{pendingOpen && <Suspense fallback={<Loading/>}><HikvisionPendingDevices openDevice={device => { setPendingOpen(false); openDetail(device) }}/></Suspense>}</div></SheetContent></Sheet>
     {notice && <div role="status" className="notice">{notice}</div>}
+    {management && canWrite && <ReplacementQueue saved={serial => { setNotice(`已核对换机：${serial} 已接替原设备。`); setSelectedDevices(new Map()); publishObjectChange('devices', 'organization', 'events') }}/>}
+    {management && canWrite && replacing && <DeviceReplacement device={replacing} close={() => setReplacing(null)} saved={serial => {
+      setNotice(`设备已更换：${replacing.device_eui} → ${serial}。旧设备历史已保留，请核对新设备接入。`)
+      setReplacing(null); setSelectedDevices(new Map()); devices.refresh(); publishObjectChange('devices')
+    }}/>}
     <Card className="list-card device-ledger-panel"><CardContent>
       <div className="list-toolbar">
         <form onSubmit={search} className="search-form">
@@ -134,10 +163,9 @@ function DevicesContent() {
           <Button variant="outline" type="submit">查询</Button><Button variant="ghost" type="button" onClick={resetSearch}>重置</Button>
         </form>
       </div>
-      <details className="device-filter-drawer"><summary>筛选与列表设置{(field || placeId || tenantFilter || connectivity || physicalState || systemType || deviceCategory) && ' · 已启用筛选'}</summary><div className="list-toolbar">
+      <details className="device-filter-drawer"><summary>筛选与列表设置{(field || placeId || connectivity || physicalState || systemType || deviceCategory) && ' · 已启用筛选'}</summary><div className="list-toolbar">
           <label className="size-picker"><select aria-label="搜索字段" value={field} onChange={e => { setField(e.target.value); setPage(1); setSelectedDevices(new Map()) }}><option value="">全部字段</option><option value="eui">设备编号</option><option value="name">设备名称</option><option value="model">设备型号</option><option value="address">安装位置</option></select></label>
           {canReadPlaces && <label className="size-picker"><Building2 size={15}/><select aria-label="按安装位置筛选" value={placeId} onChange={e => { setPlaceId(e.target.value); setPage(1); setSelectedDevices(new Map()) }}><option value="">全部位置</option>{filteredPlaceOptions.map(place => <option key={place.id} value={place.id}>{`${place.tenant_name} · ${'　'.repeat(Math.max(0, place.level - 1))}${place.name}`}</option>)}</select></label>}
-        {canReadTenants && <label className="size-picker"><Building2 size={15}/><select aria-label="按单位筛选" value={tenantFilter} onChange={e => { setTenantFilter(e.target.value); setPage(1); setPlaceId(''); setSelectedDevices(new Map()) }}><option value="">全部单位</option>{tenants.data?.items?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
         <Button variant="outline" type="button" onClick={() => setColumnOpen(value => !value)}><SlidersHorizontal/>列设置</Button>
         <label className="size-picker"><SlidersHorizontal size={15}/><select aria-label="每页设备条数" value={size ?? ''} onChange={e => { setPage(1); setSelectedDevices(new Map()); setSize(e.target.value ? Number(e.target.value) : undefined) }}><option value="">服务端默认条数</option><option value={20}>20 条 / 页</option><option value={50}>50 条 / 页</option><option value={100}>100 条 / 页</option></select></label>
         {management && <label className="size-picker">链路诊断<select aria-label="按链路诊断筛选" value={connectivity} onChange={e => { setConnectivity(e.target.value); setPage(1); setSelectedDevices(new Map()) }}><option value="">全部</option><option value="ONLINE">在线</option><option value="OFFLINE">离线</option><option value="UNACTIVATED">未激活</option><option value="UNKNOWN">未知</option></select></label>}
@@ -146,9 +174,12 @@ function DevicesContent() {
         <label className="size-picker">设备类别<Input aria-label="按设备类别筛选" maxLength={80} value={deviceCategory} onChange={e => { setDeviceCategory(e.target.value); setPage(1); setSelectedDevices(new Map()) }}/></label>
       </div></details>
       {columnOpen && <div className="column-picker" role="group" aria-label="设备列设置"><div className="column-picker-head"><strong>显示列</strong><span>{columns.length} / {configurableDeviceColumns.length}</span></div><div className="column-picker-grid">{configurableDeviceColumns.map(column => <label key={column.key}><input type="checkbox" checked={columns.includes(column.key)} onChange={e => toggleColumn(column.key, e.target.checked)}/>{column.label}</label>)}</div><div className="column-picker-actions"><Button type="button" variant="ghost" size="sm" onClick={showAllColumns}>全部显示</Button><Button type="button" variant="ghost" size="sm" onClick={() => setColumnOpen(false)}>完成</Button></div></div>}
-      {devices.loading ? <Loading/> : devices.error != null ? <ErrorNotice error={devices.error} retry={devices.refresh}/> : devices.data ? <>
-        <DeviceTable items={devices.data.items} visibleColumns={columns} selectedIds={new Set(selectedDevices.keys())} onSelectionChange={canWrite || canMigrate ? selectDevice : undefined} onPageSelectionChange={canWrite || canMigrate ? selectPage : undefined} actions={device => <div className="identity-row-actions device-ledger-row-actions">
+      {emptyScope ? <Empty title="当前范围未选择">请在单位与位置筛选中选择范围。</Empty> : devices.loading ? <Loading/> : devices.error != null ? <ErrorNotice error={devices.error} retry={devices.refresh}/> : devices.data ? <>
+        {management && <ExactDevice query={keyword} result={devices.data} open={openDetail}/>}
+        {management && selectedDevices.size > 0 && <div className="exact-device"><span>跨页已选 {selectedDevices.size} 台 · 可导出已选设备</span><Button type="button" variant="outline" onClick={() => setSelectedDevices(new Map())}>清空勾选</Button></div>}
+        <DeviceTable onUnit={management && permissions.includes('units:read') ? (id, name) => setProfile({ id, name }) : undefined} items={devices.data.items} visibleColumns={columns} sort={sort} onSort={sortBy} selectedIds={new Set(selectedDevices.keys())} onSelectionChange={canWrite || canMigrate || (management && permissions.includes('exports:write')) ? selectDevice : undefined} onPageSelectionChange={canWrite || canMigrate || (management && permissions.includes('exports:write')) ? selectPage : undefined} actions={device => <div className="identity-row-actions device-ledger-row-actions">
           <Button type="button" variant="link" size="sm" onClick={() => openDetail(device)}>查看详情</Button>
+          {management && canWrite && device.tenant_id && !device.is_simulated && <Button type="button" variant="link" size="sm" disabled={!Number.isSafeInteger(device.revision)} onClick={() => setReplacing(device)}>更换设备</Button>}
           {(management || canWrite) && <RowActions label="更多设备操作" text={<Ellipsis aria-hidden="true" size={17}/>}>
             {canWrite && <><Button variant="ghost" size="sm" disabled={!Number.isSafeInteger(device.revision)} onClick={() => setEditor({ mode: 'edit', device })}><Pencil/>编辑资料</Button><Button variant="ghost" size="sm" disabled={!Number.isSafeInteger(device.revision)} onClick={() => setMovingDevice(device)}><MoveRight/>移动位置</Button></>}
             {management && permissions.includes('device-services:read') && <Button type="button" variant="ghost" size="sm" onClick={() => setServiceDevice({ id: device.id, tenantId: device.tenant_id, name: device.name })}><SlidersHorizontal/>服务与参数</Button>}
@@ -159,13 +190,12 @@ function DevicesContent() {
             <Button variant="ghost" size="sm" onClick={() => setEditor({ mode: 'place-history', device })}><History/>位置历史</Button>
           </RowActions>}
         </div>}/>
-        <Pager page={devices.data.page} size={devices.data.size} total={devices.data.total} onChange={next => { setSelectedDevices(new Map()); setPage(next) }}/>
+        <Pager page={devices.data.page} size={devices.data.size} total={devices.data.total} onChange={next => { if (!management) setSelectedDevices(new Map()); setPage(next) }}/>
       </> : null}
     </CardContent></Card>
-    {selectedDevices.size > 0 && <DeviceBatchActions devices={[...selectedDevices.values()]} canWrite={canWrite} canMigrate={canMigrate} onCancel={() => setSelectedDevices(new Map())} onSaved={() => { setSelectedDevices(new Map()); devices.refresh(); useSession.getState().refreshScopeTree(); publishObjectChange('devices', 'organization'); setNotice('已完成所选设备的显式版本/位置变更。') }}/>}
+    {selectedDevices.size > 0 && (canWrite || canMigrate) && <DeviceBatchActions key={JSON.stringify([...selectedDevices.keys()])} devices={[...selectedDevices.values()]} canWrite={canWrite} canMigrate={canMigrate} onCancel={() => setSelectedDevices(new Map())} onSaved={() => { setSelectedDevices(new Map()); devices.refresh(); useSession.getState().refreshScopeTree(); publishObjectChange('devices', 'organization'); setNotice('已完成所选设备的显式版本/位置变更。') }}/>}
     <Sheet open={!!editor} onOpenChange={open => { if (!open) close() }}><SheetContent className="review-sheet sm:max-w-xl">{editor && <DeviceEditor key={`${editor.mode}:${editor.device?.id ?? 'new'}:${editor.device?.revision ?? ''}`} editor={editor} onRefresh={() => { close(); setSelectedDevices(new Map()); devices.refresh() }} onSaved={() => { close(); setSelectedDevices(new Map()); devices.refresh(); publishObjectChange('devices'); setNotice('设备操作已保存。开户不是上报、迁移不是恢复；请按服务端结果核对未知状态、待联调标记与固定版本。') }}/>}</SheetContent></Sheet>
     <Sheet open={!!movingDevice} onOpenChange={open => { if (!open) setMovingDevice(null) }}><SheetContent className="review-sheet"><SheetHeader className="review-header"><SheetTitle>移动设备位置 · {movingDevice?.name ?? movingDevice?.device_eui}</SheetTitle></SheetHeader><div className="review-body">{movingDevice && <DeviceBatchActions key={movingDevice.id} devices={[movingDevice]} canWrite={canWrite} canMigrate={false} onCancel={() => setMovingDevice(null)} onSaved={() => { setMovingDevice(null); setSelectedDevices(new Map()); devices.refresh(); useSession.getState().refreshScopeTree(); publishObjectChange('devices', 'organization'); setNotice('设备位置已更新，位置履历已保留；列表筛选与页码不变。') }}/>}</div></SheetContent></Sheet>
-    {selectedDetail && <Suspense fallback={<Loading/>}><DeviceDetail deviceId={selectedDetail.id} tenantId={selectedDetail.tenantId} close={closeDetail} onEdit={device => { closeDetail(); setSelectedDevices(new Map()); setEditor({ mode: 'edit', device }) }}/></Suspense>}
     <Sheet open={!!serviceDevice} onOpenChange={open => { if (!open) setServiceDevice(null) }}><SheetContent className="review-sheet sm:max-w-3xl">
       {serviceDevice && <><SheetHeader className="review-header"><SheetTitle>设备服务 · {serviceDevice.name ?? serviceDevice.id}</SheetTitle><SheetDescription>能力为缓存元数据；参数与命令只在显式操作后产生。厂商接受不等于物理执行。</SheetDescription></SheetHeader><DeviceServicesPanel deviceId={serviceDevice.id} tenantId={serviceDevice.tenantId}/></>}
     </SheetContent></Sheet>

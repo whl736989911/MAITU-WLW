@@ -128,7 +128,8 @@ public class RoleAdminService {
             requireNextRevision(revision);
         String marks = marks(users.size());
         jdbc.update("UPDATE app_users SET revision=revision+1 WHERE id IN (" + marks + ")", users.toArray());
-        jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id IN (" + marks + ")", users.toArray());
+        jdbc.update("UPDATE sessions SET revoked=TRUE WHERE user_id IN (" + marks + ")"
+            + " AND audience=(SELECT CASE WHEN u.user_type='PLATFORM' THEN 'management' ELSE 'customer' END FROM app_users u WHERE u.id=sessions.user_id)", users.toArray());
     }
 
     static void requireNextRevision(long revision) {

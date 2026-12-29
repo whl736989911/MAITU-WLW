@@ -22,9 +22,9 @@ public class LegacyQueryController {
     @GetMapping("/messages")
     public Page<LegacyQueries.MessageRow> messages(@RequestParam(defaultValue = "1") int page, @RequestParam(required = false) Integer size,
                                                    @RequestParam(required = false) String state, @RequestParam(required = false) String platform,
-                                                   @RequestParam(defaultValue = "") String keyword, HttpServletRequest request) {
+                                                   @RequestParam(defaultValue = "") String keyword, @RequestParam(required=false) String device_id, HttpServletRequest request) {
         var actor=security.require(request,"legacy-ingest:read","management");
-        return queries.messages(actor.user().id(),security.optionalTenant(request),security.readSelection(request),page,size,state,platform,keyword);
+        return queries.messages(actor.user().id(),security.optionalTenant(request),security.readSelection(request),page,size,state,platform,keyword,device_id);
     }
 
     @GetMapping("/mqtt")

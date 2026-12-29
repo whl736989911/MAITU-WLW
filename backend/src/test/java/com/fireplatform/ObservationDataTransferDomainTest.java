@@ -176,46 +176,38 @@ class ObservationDataTransferDomainTest {
         assertThatThrownBy(()->domain.export("FAULTS",actor,"tenant-a",filters,List.of("fault-b"))).isInstanceOf(RuntimeException.class);
     }
 
-    @Test void faultExportsKeepMissingHandlingDistinctFromExplicitFalseAndTrue(){
-        var at=OffsetDateTime.parse("2026-11-14T00:00:00Z");
-        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES('unrecorded-fault','tenant-a','device-a','FAULT','reported.fault','{}',?,?),('unhandled-fault','tenant-a','device-a','FAULT','reported.fault','{}',?,?),('handled-fault','tenant-a','device-a','FAULT','reported.fault','{}',?,?)",at,at,at,at,at,at);
-        jdbc.update("INSERT INTO duty_fault_handlings(tenant_id,event_id,handled,updated_by,updated_at) VALUES('tenant-a','unhandled-fault',FALSE,'bootstrap-admin',?),('tenant-a','handled-fault',TRUE,'bootstrap-admin',?)",at,at);
-        var expected=Map.of("unrecorded-fault","","unhandled-fault","false","handled-fault","true");
-        var selected=List.of("unrecorded-fault","unhandled-fault","handled-fault");
-        for(List<String> selection:java.util.Arrays.asList(null,selected)){
-            var result=domain.export("FAULTS",actor,"tenant-a",Map.of("device_id","device-a"),selection);
-            int column=result.columns().indexOf("handled");
-            assertThat(result.rows().stream().collect(java.util.stream.Collectors.toMap(List::getFirst,row->row.get(column)))).isEqualTo(expected);
-        }
-        var states=Map.of("UNRECORDED","unrecorded-fault","UNHANDLED","unhandled-fault","HANDLED","handled-fault");
-        for(var state:states.entrySet()){
-            var filters=Map.of("device_id","device-a","handling_state",state.getKey());
-            for(List<String> selection:java.util.Arrays.asList(null,List.of(state.getValue()))){
-                var rows=domain.export("FAULTS",actor,"tenant-a",filters,selection).rows();
-                assertThat(rows).singleElement().satisfies(row->{assertThat(row.getFirst()).isEqualTo(state.getValue());assertThat(row.getLast()).isEqualTo(expected.get(state.getValue()));});
-            }
-        }
-        assertThat(domain.export("FAULTS",actor,"tenant-a",Map.of("handling_state","HANDLED"),null).rows()).extracting(List::getFirst).containsExactly("handled-fault");
-        assertThatThrownBy(()->domain.export("FAULTS",actor,"tenant-a",Map.of("handling_state","HANDLED"),List.of("unrecorded-fault"))).isInstanceOf(com.fireplatform.shared.ApiError.class);
-        assertThatThrownBy(()->domain.export("FAULTS",actor,"tenant-a",Map.of("handling_state","UNKNOWN"),null)).isInstanceOf(com.fireplatform.shared.ApiError.class);
+    @Test void manualHandlingCannotCloseAnAnomalyAndOnlyItsFirstReportCountsAsNew(){
+        var at=OffsetDateTime.parse("2026-11-30T23:59:59Z");
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES('first-fault','tenant-a','device-a','FAULT','reported.fault','{}',?,?),('repeat-fault','tenant-a','device-a','FAULT','reported.fault','{}',?,?)",at,at,at.plusSeconds(1),at.plusSeconds(1));
+        jdbc.update("INSERT INTO duty_fault_handlings(tenant_id,event_id,handled,updated_by,updated_at) VALUES('tenant-a','first-fault',TRUE,'bootstrap-admin',?)",at);
+        var filters=new java.util.HashMap<>(Map.of("from",at.plusSeconds(1).toString(),"to",at.plusDays(1).toString(),"current_only","true"));
+        var data=domain.export("FAULTS",actor,"tenant-a",filters,List.of("first-fault"));
+        assertThat(data.rows()).singleElement().satisfies(row->{
+            assertThat(row.get(data.columns().indexOf("occurrence_count"))).isEqualTo("2");
+            assertThat(row.get(data.columns().indexOf("recovered"))).isEqualTo("false");
+        });
+        filters.put("mode","NEW");
+        assertThat(domain.export("FAULTS",actor,"tenant-a",filters,null).rows()).isEmpty();
+        assertThatThrownBy(()->domain.export("FAULTS",actor,"tenant-a",filters,List.of("first-fault"))).isInstanceOf(com.fireplatform.shared.ApiError.class);
     }
 
-    @Test void deviceFaultExportKeepsAllPagesAndSourceTimeFiltersWithDeviceAuthorization(){
+    @Test void deviceFaultExportGroupsRepeatedReportsAcrossPagesWithinDeviceAuthorization(){
         var at=OffsetDateTime.parse("2026-11-14T00:00:00Z");
         var entries=new java.util.ArrayList<Object[]>();
         for(int i=0;i<101;i++){
             entries.add(new Object[]{"own-fault-"+i,"tenant-a","device-a",at.plusNanos(i*1000L),at.plusDays(2)});
             entries.add(new Object[]{"peer-fault-"+i,"tenant-a","device-c",at.plusDays(1),at});
         }
-        entries.add(new Object[]{"untimed-fault","tenant-a","device-a",null,at});
         entries.add(new Object[]{"foreign-fault","tenant-b","device-b",at,at});
         jdbc.batchUpdate("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES(?,?,?,'FAULT','reported.fault','{\"deviceStateCode\":\"1002003\"}',?,?)",entries);
-        var filters=Map.of("unit_ids","tenant-a","device_id","device-a","keyword","reported.fault");
-        var all=domain.export("FAULTS",actor,null,filters,null).rows();
-        assertThat(all).hasSize(102).allSatisfy(row->assertThat(row.get(1)).isEqualTo("device-a"));
-        assertThat(all).filteredOn(row->row.getFirst().equals("untimed-fault")).singleElement().satisfies(row->assertThat(row.get(8)).isEmpty());
-        var bounded=new java.util.HashMap<>(filters);bounded.put("from",at.plusNanos(49_000).toString());bounded.put("to",at.plusNanos(51_000).toString());
-        assertThat(domain.export("FAULTS",actor,null,bounded,null).rows()).extracting(List::getFirst).containsExactly("own-fault-50","own-fault-49");
+        var filters=Map.of("unit_ids","tenant-a","device_id","device-a");
+        var all=domain.export("FAULTS",actor,null,filters,null);
+        assertThat(all.rows()).singleElement().satisfies(row->{
+            assertThat(row.getFirst()).isEqualTo("own-fault-0");
+            assertThat(row.get(all.columns().indexOf("occurrence_count"))).isEqualTo("101");
+        });
+        var bounded=new java.util.HashMap<>(filters); bounded.put("from",at.plusNanos(49_000).toString()); bounded.put("to",at.plusNanos(51_000).toString());
+        assertThat(domain.export("FAULTS",actor,null,bounded,null).rows()).extracting(List::getFirst).containsExactly("own-fault-0");
         jdbc.update("UPDATE user_device_scopes SET mode='DEVICE_SET' WHERE user_id='bootstrap-admin' AND tenant_id='tenant-a'");
         jdbc.update("INSERT INTO user_device_scope_devices(user_id,tenant_id,device_id) VALUES('bootstrap-admin','tenant-a','device-a')");
         assertThat(domain.export("FAULTS",actor,null,Map.of("unit_ids","tenant-a","device_id","device-c"),null).rows()).isEmpty();

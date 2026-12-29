@@ -18,6 +18,22 @@ public class NotificationResourceController {
     @GetMapping public List<java.util.Map<String,Object>> accounts(HttpServletRequest request) {
         var actor=security.require(request,"notification-resources:read","management"); return service.accountOverview(actor.user().id(),security.optionalTenant(request),security.readSelection(request));
     }
+    @GetMapping("/debit-policy") public NotificationResourceService.DebitPolicy debitPolicy(HttpServletRequest request) {
+        security.require(request,"notification-resources:read","management");
+        return service.debitPolicy(security.tenant(request));
+    }
+    @PutMapping("/debit-policy") public NotificationResourceService.DebitPolicy debitPolicy(@RequestHeader(value="Idempotency-Key",required=false) String key,@RequestBody NotificationResourceService.DebitInput body,HttpServletRequest request) {
+        var actor=security.require(request,"notification-resources:write","management");
+        return service.saveDebitPolicy(actor,security.tenant(request),body,key,RequestContext.requestId(request));
+    }
+    @GetMapping("/unit/pricing") public NotificationResourcePricing unitPricing(HttpServletRequest request) {
+        security.require(request,"notification-resources:read","management");
+        return service.unitPricing(security.tenant(request));
+    }
+    @PutMapping("/unit/pricing") public NotificationResourcePricing unitPricing(@RequestBody NotificationResourceInputs.Pricing body,HttpServletRequest request) {
+        var actor=security.require(request,"notification-resources:write","management");
+        return service.updateUnitPricing(actor,security.tenant(request),body,RequestContext.requestId(request));
+    }
     @GetMapping("/pricing") public NotificationResourcePricing pricing(HttpServletRequest request) {
         security.require(request,"notification-resources:read","management"); return service.pricing();
     }

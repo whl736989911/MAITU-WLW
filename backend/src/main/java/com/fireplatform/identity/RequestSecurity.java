@@ -33,21 +33,43 @@ public class RequestSecurity extends OncePerRequestFilter {
             // Video media GETs carry an HttpOnly SameSite cookie, never a bearer/query token: the media
             // controller re-validates the session's current user, permission, device scope and expiry.
             if(videoMedia(request,path)) { chain.doFilter(request,response); return; }
+            if ("GET".equals(request.getMethod()) && path.equals("/api/tools/query")) {
+                chain.doFilter(request,response); return;
+            }
             // Only these exact raw Upgrade routes delegate pre-101 identity/scope checks to the ticket gate.
             if(channelUpgrade(request)) { chain.doFilter(request,response); return; }
             String header=request.getHeader("Authorization");
             if(header==null || !header.startsWith("Bearer ")) throw AuthService.unauthorized();
             var identity=auth.authenticate(header.substring(7)); request.setAttribute(IDENTITY,identity);
             RequestContext.actor(request,identity.user().id(),identity.user().tenantId());
-            if(identity.user().userType().equals("CUSTOMER") && request.getHeader("X-Tenant-Id")!=null) throw ApiError.forbidden("客户租户由服务端会话确定，禁止X-Tenant-Id");
-            if((path.startsWith("/api/management/") && !identity.audience().equals("management")) || (path.startsWith("/api/customer/") && !identity.audience().equals("customer"))) throw ApiError.forbidden("登录入口与资源受众不匹配");
-            if(identity.user().mustChangePassword() && !path.equals("/api/auth/me") && !path.equals("/api/auth/change-password") && !path.equals("/api/auth/logout")) throw new ApiError(403,"PASSWORD_CHANGE_REQUIRED","首次登录请先修改密码");
+            if (!identity.audience().equals("management") && request.getHeader("X-Tenant-Id")!=null)
+                throw ApiError.forbidden("当前端禁止指定 X-Tenant-Id");
+            boolean accountAction = path.equals("/api/auth/me") || path.equals("/api/auth/change-password") || path.equals("/api/auth/logout");
+            if (identity.user().userType().equals("PLATFORM") && !identity.audience().equals("management")) {
+                boolean lookup = request.getMethod().equals("GET") && path.startsWith("/api/"+identity.audience()+"/lookup/devices");
+                boolean fieldMaintenance = identity.audience().equals("field") && fieldMaintenancePath(request.getMethod(),path);
+                boolean selfRead = request.getMethod().equals("GET") && (path.equals("/api/me") || path.equals("/api/me/sessions"));
+                if (!accountAction && !selfRead && !lookup && !fieldMaintenance) throw ApiError.forbidden("当前端仅授权设备查询");
+            }
+            if (identity.audience().equals("customer") && (path.startsWith("/api/customer/users")
+                || path.startsWith("/api/customer/roles") || path.startsWith("/api/customer/identity/")))
+                throw ApiError.forbidden("账号和授权仅限管理端维护");
+            if((path.startsWith("/api/field/") && !identity.audience().equals("field")) || (path.startsWith("/api/management/") && !identity.audience().equals("management")) || (path.startsWith("/api/customer/") && !identity.audience().equals("customer"))) throw ApiError.forbidden("登录入口与资源受众不匹配");
+            if(identity.user().mustChangePassword() && !accountAction) throw new ApiError(403,"PASSWORD_CHANGE_REQUIRED","首次登录请先修改密码");
             chain.doFilter(request,response);
         } catch(ApiError e) {
             try { audit.record(RequestContext.actorId(request),RequestContext.tenantId(request),"REQUEST",null,"DENIED",RequestContext.requestId(request)); }
             catch(DataAccessException failure) { error(response,request,503,"STORAGE_UNAVAILABLE","存储操作失败，请稍后重试"); return; }
             error(response,request,e.status,e.code,e.getMessage());
         } catch(DataAccessException e) { error(response,request,503,"STORAGE_UNAVAILABLE","存储操作失败，请稍后重试"); }
+    }
+    private static boolean fieldMaintenancePath(String method,String path) {
+        if (method.equals("GET") && (path.equals("/api/field/scope-tree")
+                || path.equals("/api/field/maintenance-options") || path.startsWith("/api/field/maintenance/")
+                || path.startsWith("/api/field/installation-points") || path.startsWith("/api/field/lookup/devices")))
+            return true;
+        return (method.equals("GET") || method.equals("POST"))
+            && (path.equals("/api/field/devices") || path.startsWith("/api/field/devices/"));
     }
     private static boolean videoMedia(HttpServletRequest request,String path) {
         return request.getMethod().equals("GET") && path.matches(
@@ -98,10 +120,17 @@ public class RequestSecurity extends OncePerRequestFilter {
         var result=new java.util.LinkedHashSet<String>();
         for(String tenantId:tenantIds) {
             if(tenantId==null || tenantId.isBlank() || tenantId.length()>64) throw ApiError.bad("单位ID无效");
-            Long count=jdbc.queryForObject("SELECT COUNT(*) FROM user_tenant_grants WHERE user_id=? AND tenant_id=?",Long.class,identity.user().id(),tenantId);
-            if(count==null || count==0) throw ApiError.forbidden("未授权访问此单位");
-            if(!auth.tenantEnabled(tenantId)) throw new ApiError(403,"UNIT_DISABLED","单位已停用");
             result.add(tenantId);
+        }
+        var args = new java.util.ArrayList<>(result);
+        args.add(identity.user().id());
+        var granted = new java.util.HashMap<String, Boolean>();
+        jdbc.query("SELECT t.id,t.enabled FROM tenants t JOIN user_tenant_grants g ON g.tenant_id=t.id " +
+                "WHERE t.id IN (" + placeholders(result.size()) + ") AND g.user_id=?",
+            rs -> { granted.put(rs.getString(1), rs.getBoolean(2)); }, args.toArray());
+        for (String id : result) {
+            if (!granted.containsKey(id)) throw ApiError.forbidden("未授权访问此单位");
+            if (!granted.get(id)) throw new ApiError(403,"UNIT_DISABLED","单位已停用");
         }
         return java.util.List.copyOf(result);
     }
@@ -120,17 +149,25 @@ public class RequestSecurity extends OncePerRequestFilter {
     public com.fireplatform.shared.ScopeFilter.Selection readSelection(HttpServletRequest request) {
         var tenants = tenantFilters(request, scopeIds(request, "scope_tenant_ids", 100));
         var places = scopeIds(request, "scope_place_ids", 200);
-        var actor = identity(request);
-        for (String place : places) {
-            Long count = actor.user().userType().equals("CUSTOMER")
-                ? jdbc.queryForObject("SELECT COUNT(*) FROM places p JOIN tenants t ON t.id=p.tenant_id WHERE p.id=? AND p.tenant_id=? AND t.enabled=TRUE", Long.class, place, actor.user().tenantId())
-                : jdbc.queryForObject("SELECT COUNT(*) FROM places p JOIN tenants t ON t.id=p.tenant_id JOIN user_tenant_grants g ON g.tenant_id=t.id WHERE p.id=? AND g.user_id=? AND t.enabled=TRUE", Long.class, place, actor.user().id());
-            if (count == null || count == 0) throw ApiError.forbidden("未授权访问此位置范围");
+        if (!places.isEmpty()) {
+            var user = identity(request).user();
+            boolean customer = user.userType().equals("CUSTOMER");
+            var args = new java.util.ArrayList<>(places);
+            args.add(customer ? user.tenantId() : user.id());
+            String access = customer ? "p.tenant_id=?" :
+                "EXISTS (SELECT 1 FROM user_tenant_grants g WHERE g.tenant_id=p.tenant_id AND g.user_id=?)";
+            int count = jdbc.queryForObject("SELECT COUNT(*) FROM places p JOIN tenants t ON t.id=p.tenant_id " +
+                "WHERE t.enabled=TRUE AND p.id IN (" + placeholders(places.size()) + ") AND " + access, Integer.class, args.toArray());
+            if (count != places.size()) throw ApiError.forbidden("未授权访问此位置范围");
         }
         String selected = request.getParameter("scope_selected");
         if (selected != null && !selected.equals("true") && !selected.equals("false")) throw ApiError.bad("范围选择标记无效");
         boolean explicit = "true".equals(selected) || request.getParameterMap().containsKey("scope_tenant_ids") && request.getParameterMap().containsKey("scope_place_ids");
         return new com.fireplatform.shared.ScopeFilter.Selection(tenants, places, explicit && tenants.isEmpty() && places.isEmpty());
+    }
+
+    private static String placeholders(int size) {
+        return String.join(",", java.util.Collections.nCopies(size, "?"));
     }
 
     private static java.util.List<String> scopeIds(HttpServletRequest request, String name, int maximum) {

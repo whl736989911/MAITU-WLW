@@ -125,6 +125,63 @@ class DeviceLocationTest {
         call(HttpMethod.GET,"/api/management/devices?page=1&size=100&scope_tenant_ids=UNKNOWN",root,null,null,null).andExpect(status().isForbidden());
     }
 
+    @Test void scopeTreePreservesEmptyUnitsRestrictedCountsAndOnlyVisibleLegacyContext() throws Exception {
+        jdbc.update("INSERT INTO tenants(id,name) VALUES ('LEGACY-45','Parent'),('unused','Empty')");
+        jdbc.update("INSERT INTO user_tenant_grants(user_id,tenant_id) VALUES ('bootstrap-admin','LEGACY-45'),('bootstrap-admin','unused')");
+        jdbc.update("INSERT INTO places(id,tenant_id,name,legacy_place_id) VALUES ('parent','LEGACY-45','上级','23')");
+        jdbc.update("INSERT INTO places(id,tenant_id,name,legacy_parent_place_id,legacy_parent_company_id) VALUES ('first','tenant-a','A','23','45'),('second','tenant-b','B','23','45')");
+        jdbc.update("UPDATE devices SET place_id=CASE WHEN id='device-a' THEN 'first' ELSE 'second' END");
+        jdbc.update("UPDATE user_device_scopes SET mode='DEVICE_SET' WHERE user_id='bootstrap-admin' AND tenant_id='tenant-b'");
+        String path="/api/management/scope-tree";
+        var tree=body(call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isOk()));
+        assertThat(tree).anySatisfy(unit->{
+            assertThat(unit.path("id").asText()).isEqualTo("unused");
+            assertThat(unit.path("places").isEmpty()).isTrue();
+        });
+        var nodes=tree.findValues("places").stream().flatMap(n->java.util.stream.StreamSupport.stream(n.spliterator(),false)).toList();
+        assertThat(nodes).anySatisfy(node->{
+            assertThat(node.path("id").asText()).isEqualTo("first");
+            assertThat(node.path("device_count").asLong()).isOne();
+            assertThat(node.at("/parent_context/id").asText()).isEqualTo("parent");
+        });
+        assertThat(nodes).anySatisfy(node->{
+            assertThat(node.path("id").asText()).isEqualTo("second");
+            assertThat(node.path("device_count").asLong(-1)).isZero();
+        });
+        jdbc.update("UPDATE tenants SET enabled=FALSE WHERE id='LEGACY-45'");
+        var disabled=body(call(HttpMethod.GET,path,root,null,null,null).andExpect(status().isOk()));
+        assertThat(disabled.findValuesAsText("id")).doesNotContain("LEGACY-45","parent");
+        call(HttpMethod.GET,"/api/management/devices?scope_tenant_ids=tenant-a,LEGACY-45",root,null,null,null)
+            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("UNIT_DISABLED"));
+        call(HttpMethod.GET,"/api/management/devices?scope_place_ids=first,parent",root,null,null,null).andExpect(status().isForbidden());
+    }
+
+    @Test void deviceLedgerSortsTheAuthorizedResultsBeforePaging() throws Exception {
+        jdbc.update("INSERT INTO places(id,tenant_id,name) VALUES ('sort-a','tenant-a','Zone Z'),('sort-z','tenant-a','Zone A')");
+        jdbc.update("UPDATE devices SET place_id='sort-a',last_message_at=TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00+00' WHERE id='device-a'");
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,integration_state,place_id,last_message_at) VALUES "
+            +"('device-latest','tenant-a','Sort latest','sort-latest','fixture','A','UNKNOWN','LEGACY_UNVERIFIED','sort-z',TIMESTAMP WITH TIME ZONE '2026-01-02 02:00:00+02'),"
+            +"('device-tie','tenant-a','Sort tie','sort-tie','fixture','A','UNKNOWN','LEGACY_UNVERIFIED','sort-z',TIMESTAMP WITH TIME ZONE '2026-01-02 00:00:00+00'),"
+            +"('device-unknown','tenant-a','Sort unknown','sort-unknown','fixture','A','UNKNOWN','LEGACY_UNVERIFIED',NULL,NULL)");
+        jdbc.update("UPDATE devices SET last_message_at=TIMESTAMP WITH TIME ZONE '2026-01-03 00:00:00+00' WHERE id='device-b'");
+
+        String ledger="/api/management/devices?scope_tenant_ids=tenant-a";
+        assertThat(sortedDeviceIds(ledger,"last","desc",1)).containsExactly("device-latest","device-tie");
+        assertThat(sortedDeviceIds(ledger,"last","desc",2)).containsExactly("device-a","device-unknown");
+        assertThat(sortedDeviceIds(ledger,"last","asc",1)).containsExactly("device-a","device-latest");
+        assertThat(sortedDeviceIds(ledger,"placement","asc",1)).containsExactly("device-latest","device-tie");
+        assertThat(sortedDeviceIds(ledger,"placement","desc",1)).containsExactly("device-a","device-latest");
+        assertThat(sortedDeviceIds("/api/management/device-workbench?scope_tenant_ids=tenant-a","placement","desc",2))
+            .containsExactly("device-tie","device-unknown");
+        call(HttpMethod.GET,ledger+"&sort=nonexistent&direction=asc",root,null,null,null).andExpect(status().isBadRequest());
+        call(HttpMethod.GET,ledger+"&sort=last&direction=sideways",root,null,null,null).andExpect(status().isBadRequest());
+    }
+
+    private List<String> sortedDeviceIds(String path,String sort,String direction,int page) throws Exception {
+        return body(call(HttpMethod.GET,path+"&sort="+sort+"&direction="+direction+"&size=2&page="+page,root,null,null,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(4))).path("items").findValuesAsText("id");
+    }
+
     @Test void distributionCountsOnlyDevicesVisibleToActorScope() throws Exception {
         long a=revision("device-a"), b=revision("device-b");
         var updatedA=body(call(HttpMethod.PUT,"/api/management/devices/device-a/location",root,"tenant-a",null,Map.of("latitude",31.0,"longitude",121.0,"expected_revision",a)).andExpect(status().isOk()));

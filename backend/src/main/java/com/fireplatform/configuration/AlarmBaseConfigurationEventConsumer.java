@@ -1,7 +1,6 @@
 package com.fireplatform.configuration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fireplatform.shared.ReminderScheduling;
 import java.time.OffsetDateTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,29 +12,42 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AlarmBaseConfigurationEventConsumer {
     public record Outcome(String id,String tenantId,String alarmId,String eventType,long configurationRevision,String outcomeKind,String outcome,String detailJson,OffsetDateTime occurredAt) { }
-    private final JdbcTemplate jdbc; private final AlarmBaseConfigurationQueries queries; private final ObjectMapper json; private final DatabaseTime time; private final ReminderScheduling reminders; private final ResourceLinkageCommands linkage;
-    public AlarmBaseConfigurationEventConsumer(JdbcTemplate jdbc,AlarmBaseConfigurationQueries queries,ObjectMapper json,DatabaseTime time,ReminderScheduling reminders,ResourceLinkageCommands linkage){this.jdbc=jdbc;this.queries=queries;this.json=json;this.time=time;this.reminders=reminders;this.linkage=linkage;}
+    private final JdbcTemplate jdbc; private final AlarmBaseConfigurationQueries queries; private final ObjectMapper json; private final DatabaseTime time; private final ResourceLinkageCommands linkage;
+    public AlarmBaseConfigurationEventConsumer(JdbcTemplate jdbc,AlarmBaseConfigurationQueries queries,ObjectMapper json,DatabaseTime time,ResourceLinkageCommands linkage){this.jdbc=jdbc;this.queries=queries;this.json=json;this.time=time;this.linkage=linkage;}
     @Transactional(propagation=Propagation.MANDATORY)
     public List<Outcome> onAlarmCreated(String tenantId,String alarmId,String deviceId,String eventType,OffsetDateTime occurredAt) {
         if(!"FIRE".equals(eventType))return List.of();
         var config=queries.configuration(tenantId);var value=config.value();var policy=queries.deliveryPolicy(tenantId,eventType,"SMS");var voice=map(value.get("voiceBroadcast"));
-        var device=jdbc.queryForList("SELECT d.name,d.model,d.address,p.name AS place_name,a.source_time_known FROM devices d LEFT JOIN places p ON p.id=d.place_id AND p.tenant_id=d.tenant_id LEFT JOIN alarms a ON a.id=? AND a.tenant_id=d.tenant_id AND a.device_id=d.id WHERE d.id=? AND d.tenant_id=?",alarmId,deviceId,tenantId);
+        var device=jdbc.queryForList("""
+            SELECT a.device_id,a.device_name AS name,d.model,a.address,p.name AS place_name,a.source_time_known,a.location_kind,
+                   a.assignment_id,a.point_id,a.place_id,a.occurred_at
+            FROM devices d JOIN alarms a ON a.id=? AND a.tenant_id=d.tenant_id AND a.device_id=d.id
+            LEFT JOIN places p ON p.id=CASE WHEN a.location_kind IS NULL THEN d.place_id ELSE a.place_id END AND p.tenant_id=d.tenant_id
+            WHERE d.id=? AND d.tenant_id=?
+            """,alarmId,deviceId,tenantId);
         if(device.isEmpty())throw new IllegalStateException("Alarm configuration consumer received a device outside its owner tenant");
-        String model=String.valueOf(device.getFirst().get("model"));
+        var row=device.getFirst();
+        String model=String.valueOf(row.get("model"));
         boolean subscribed=queries.subscribed(tenantId,eventType,model,eventType);
         List<Outcome> result=new ArrayList<>();
         result.add(record(tenantId,alarmId,eventType,config.revision(),"SUBSCRIPTION",subscribed?"SUBSCRIBED":"EXCLUDED_BY_SUBSCRIPTION",Map.of("system_type",model,"event_code",eventType),occurredAt));
-        result.add(record(tenantId,alarmId,eventType,config.revision(),"NOTIFICATION_GATE",policy.enabled()?"ALLOWED":"SUPPRESSED_BY_UNIT_SERVICE",Map.of("receive_alarm",policy.receiveAlarm(),"push_message",policy.pushMessage()),occurredAt));
+        Object location=row.get("location_kind");
+        boolean stock="MAINTENANCE".equals(location)||"ARCHIVE".equals(location);
+        boolean unconfirmed="UNKNOWN".equals(location);
+        String outcome=stock?"SPECIAL_POSITION_NOT_APPLICABLE":unconfirmed?"LOCATION_UNCONFIRMED_BLOCKED":policy.enabled()?"ALLOWED":"SUPPRESSED_BY_UNIT_SERVICE";
+        Map<String,Object> gateDetail=new LinkedHashMap<>();
+        gateDetail.put("receive_alarm",policy.receiveAlarm());gateDetail.put("push_message",policy.pushMessage());
+        if(unconfirmed)gateDetail.put("blocked_reason","LOCATION_UNKNOWN");
+        result.add(record(tenantId,alarmId,eventType,config.revision(),"NOTIFICATION_GATE",outcome,gateDetail,occurredAt));
         int period=policy.pushPeriodHours();
-        result.add(record(tenantId,alarmId,eventType,config.revision(),"PUSH_REMINDER_POLICY",policy.enabled()&&period>0?"SCHEDULED":"NOT_SCHEDULED",Map.of("period_hours",period),occurredAt));
+        result.add(record(tenantId,alarmId,eventType,config.revision(),"PUSH_REMINDER_POLICY","NOT_SCHEDULED",Map.of("period_hours",period,"trigger","NEW_REPORT"),occurredAt));
         boolean broadcast=Boolean.TRUE.equals(voice.get("alarmEnabled"))&&list(voice.get("alarmTypes")).stream().map(String::valueOf).anyMatch(type->type.equals(eventType));
         if(broadcast){
-            var row=device.getFirst();Map<String,Object> content=new LinkedHashMap<>();content.put("zone",row.get("place_name"));content.put("position",row.get("address"));content.put("eventSource",row.get("name"));content.put("time",Boolean.FALSE.equals(row.get("source_time_known"))?"来源时间未知":occurredAt.toString()+(row.get("source_time_known")==null?"（历史时间来源未核验）":""));content.put("eventType",eventType);content.put("fields",list(voice.get("alarmFields")));
+            Map<String,Object> content=new LinkedHashMap<>();content.put("zone",row.get("place_name"));content.put("position",row.get("address"));content.put("eventSource",row.get("name"));content.put("time",Boolean.FALSE.equals(row.get("source_time_known"))?"来源时间未知":occurredAt.toString()+(row.get("source_time_known")==null?"（历史时间来源未核验）":""));content.put("eventType",eventType);content.put("fields",list(voice.get("alarmFields")));
             result.add(record(tenantId,alarmId,eventType,config.revision(),"VOICE_BROADCAST","LOCAL_CONTENT_COMPOSED_NOT_SENT",Map.of("content",content),occurredAt));
         } else result.add(record(tenantId,alarmId,eventType,config.revision(),"VOICE_BROADCAST","NOT_CONFIGURED_FOR_EVENT",Map.of(),occurredAt));
         int silenceMinutes=queries.silenceIntervalMinutes(tenantId,eventType);
         result.add(record(tenantId,alarmId,eventType,config.revision(),"SILENCE_INTERVAL",silenceMinutes==0?"NO_INTERVAL":"BROWSER_AUDIO_MUTE_INTERVAL",Map.of("minutes",silenceMinutes,"scope","local browser audio only"),occurredAt));
-        reminders.schedule(tenantId,alarmId,occurredAt);
         linkage.evaluateForAlarm(tenantId,alarmId,deviceId,eventType,occurredAt);
         return List.copyOf(result);
     }
@@ -50,16 +62,13 @@ public class AlarmBaseConfigurationEventConsumer {
         return evaluateFault(tenantId,eventId,deviceId,eventCode,eventTime,"LEGACY_FAULT");
     }
     private List<Outcome> evaluateFault(String tenantId,String sourceId,String deviceId,String eventCode,OffsetDateTime occurredAt,String sourceKind) {
-        var config=queries.configuration(tenantId);var value=config.value();var voice=map(value.get("voiceBroadcast"));var policy=queries.deliveryPolicy(tenantId,"FAULT","SMS");
+        var config=queries.configuration(tenantId);
         var device=jdbc.queryForList("SELECT d.name,d.model,d.address,p.name AS place_name FROM devices d LEFT JOIN places p ON p.id=d.place_id AND p.tenant_id=d.tenant_id WHERE d.id=? AND d.tenant_id=?",deviceId,tenantId);
         if(device.isEmpty())throw new IllegalStateException("Fault configuration consumer received a device outside its owner tenant");
         String model=String.valueOf(device.getFirst().get("model"));boolean subscribed=queries.subscribed(tenantId,"FAULT",model,eventCode);List<Outcome> result=new ArrayList<>();
         result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"SUBSCRIPTION",subscribed?"SUBSCRIBED":"EXCLUDED_BY_SUBSCRIPTION",Map.of("system_type",model,"event_code",eventCode),occurredAt));
-        result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"NOTIFICATION_GATE",policy.enabled()?"ALLOWED":"SUPPRESSED_BY_UNIT_SERVICE",Map.of("receive_alarm",policy.receiveAlarm(),"push_message",policy.pushMessage()),occurredAt));
-        boolean broadcast=Boolean.TRUE.equals(voice.get("faultEnabled"))&&list(voice.get("faultTypes")).stream().map(String::valueOf).anyMatch(type->type.equals(eventCode));
-        OffsetDateTime sourceTime=broadcast?("LEGACY_FAULT".equals(sourceKind)?jdbc.queryForObject("SELECT observed_at FROM legacy_ingest_events WHERE id=? AND tenant_id=? AND device_id=?",OffsetDateTime.class,sourceId,tenantId,deviceId):occurredAt):null;
-        if(broadcast){var row=device.getFirst();Map<String,Object> content=new LinkedHashMap<>();content.put("zone",row.get("place_name"));content.put("position",row.get("address"));content.put("eventSource",row.get("name"));content.put("time",sourceTime==null?"来源时间未知":sourceTime.toString());content.put("eventType",eventCode);content.put("fields",list(voice.get("faultFields")));result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"VOICE_BROADCAST","LOCAL_CONTENT_COMPOSED_NOT_SENT",Map.of("content",content),occurredAt));}
-        else result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"VOICE_BROADCAST","NOT_CONFIGURED_FOR_EVENT",Map.of(),occurredAt));
+        result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"NOTIFICATION_GATE","NOT_APPLICABLE_FAULT_LOCAL_ONLY",Map.of("external_notification",false),occurredAt));
+        result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"VOICE_BROADCAST","NOT_APPLICABLE_FAULT_LOCAL_ONLY",Map.of(),occurredAt));
         int silenceMinutes=queries.silenceIntervalMinutes(tenantId,"FAULT");result.add(record(tenantId,null,sourceId,sourceKind,"FAULT",config.revision(),"SILENCE_INTERVAL",silenceMinutes==0?"NO_INTERVAL":"BROWSER_AUDIO_MUTE_INTERVAL",Map.of("minutes",silenceMinutes,"scope","local browser audio only"),occurredAt));
         linkage.evaluateForEvidence(tenantId,sourceId,deviceId,eventCode,occurredAt,"FAULT_MESSAGE".equals(sourceKind)?"RAW_FAULT":"LEGACY_FAULT");
         return List.copyOf(result);

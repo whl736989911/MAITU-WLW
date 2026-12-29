@@ -20,14 +20,7 @@ public class PlaceQueries {
     @Transactional(readOnly = true)
     public List<PlaceNode> places(String actorId, String tenant, ScopeFilter.Selection selection) {
         var clause = scopes.units(actorId, "p", "tenant_id", tenant, selection);
-        var deviceClause = devices.predicate(actorId, "d.tenant_id", "d.id");
-        var args = new ArrayList<Object>(deviceClause.bindings());
-        args.addAll(clause.bindings());
-        var rows = jdbc.query(
-            "SELECT p.id,p.tenant_id,t.name AS tenant_name,p.name,p.parent_place_id,p.legacy_place_id,p.revision,COUNT(d.id) AS device_count " +
-            "FROM places p JOIN tenants t ON t.id=p.tenant_id LEFT JOIN devices d ON d.place_id=p.id AND d.tenant_id=p.tenant_id AND d.archived_at IS NULL " + deviceClause.and() +
-            " WHERE p.archived_at IS NULL AND " + clause.sql() + " GROUP BY p.id,p.tenant_id,t.name,p.name,p.parent_place_id,p.legacy_place_id,p.revision ORDER BY t.name,t.id,p.name,p.id",
-            (rs, n) -> row(rs), args.toArray());
+        var rows = readNodes(actorId, clause.sql(), clause.bindings());
         if (rows.size() > 5000) throw ApiError.bad("位置数量超过单次读取上限");
         Map<String, PlaceNode> byId = new HashMap<>();
         rows.forEach(row -> byId.put(row.id(), row));
@@ -52,13 +45,33 @@ public class PlaceQueries {
 
     @Transactional(readOnly = true)
     public List<PlaceNode> placesForTenant(String actorId, String tenant) {
+        return placesForTenants(actorId, List.of(tenant)).getOrDefault(tenant, List.of());
+    }
+
+    // Only called with the current authorized batch or a separately checked single unit.
+    Map<String, List<PlaceNode>> placesForTenants(String actorId, List<String> tenantIds) {
+        String ids = String.join(",", Collections.nCopies(tenantIds.size(), "?"));
+        var rows = readNodes(actorId, "p.tenant_id IN (" + ids + ")", tenantIds);
+        var units = new HashMap<String, List<PlaceNode>>();
+        for (var node : rows) units.computeIfAbsent(node.tenantId(), ignored -> new ArrayList<>()).add(node);
+        for (var nodes : units.values()) {
+            var byId = new HashMap<String, PlaceNode>();
+            for (var node : nodes) byId.put(node.id(), node);
+            nodes.replaceAll(row -> new PlaceNode(row.id(), row.tenantId(), row.tenantName(), row.name(), row.parentId(),
+                row.legacyPlaceId(), row.deviceCount(), level(row, byId), row.revision()));
+        }
+        return units;
+    }
+
+    private List<PlaceNode> readNodes(String actorId, String where, List<?> bindings) {
         var deviceClause = devices.predicate(actorId, "d.tenant_id", "d.id");
         var args = new ArrayList<Object>(deviceClause.bindings());
-        args.add(tenant);
-        var rows = jdbc.query("SELECT p.id,p.tenant_id,t.name AS tenant_name,p.name,p.parent_place_id,p.legacy_place_id,p.revision,COUNT(d.id) AS device_count FROM places p JOIN tenants t ON t.id=p.tenant_id LEFT JOIN devices d ON d.place_id=p.id AND d.tenant_id=p.tenant_id AND d.archived_at IS NULL " + deviceClause.and() + " WHERE p.tenant_id=? AND p.archived_at IS NULL GROUP BY p.id,p.tenant_id,t.name,p.name,p.parent_place_id,p.legacy_place_id,p.revision ORDER BY p.name,p.id", (rs,n) -> row(rs), args.toArray());
-        Map<String, PlaceNode> byId = new HashMap<>();
-        rows.forEach(row -> byId.put(row.id(), row));
-        return rows.stream().map(row -> new PlaceNode(row.id(), row.tenantId(), row.tenantName(), row.name(), row.parentId(), row.legacyPlaceId(), row.deviceCount(), level(row, byId), row.revision())).toList();
+        args.addAll(bindings);
+        return jdbc.query(
+            "SELECT p.id,p.tenant_id,t.name AS tenant_name,p.name,p.parent_place_id,p.legacy_place_id,p.revision,COUNT(d.id) AS device_count " +
+            "FROM places p JOIN tenants t ON t.id=p.tenant_id LEFT JOIN devices d ON d.place_id=p.id AND d.tenant_id=p.tenant_id AND d.archived_at IS NULL " + deviceClause.and() +
+            " WHERE p.archived_at IS NULL AND " + where + " GROUP BY p.id,p.tenant_id,t.name,t.id,p.name,p.parent_place_id,p.legacy_place_id,p.revision ORDER BY t.name,t.id,p.name,p.id",
+            (rs, n) -> row(rs), args.toArray());
     }
 
 

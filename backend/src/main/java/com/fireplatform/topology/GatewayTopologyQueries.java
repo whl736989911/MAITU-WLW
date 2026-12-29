@@ -87,7 +87,7 @@ public class GatewayTopologyQueries {
 
     @Transactional(readOnly = true)
     public TopologyModels.LinkPage links(String actorId, String tenant, ScopeFilter.Selection selection,
-                                         String gatewayId, String keyword, String childKind, String state,
+                                         String gatewayId, String keyword, String childKind, String state, String deviceId,
                                          int page, Integer size) {
         var pagination = Pagination.of(page, size, sizes.defaultPageSize());
         var visible = visibleDevice(actorId, tenant, selection, "d");
@@ -97,6 +97,7 @@ public class GatewayTopologyQueries {
         var where = new StringBuilder(" WHERE l.tenant_id=? AND ").append(visible.sql());
         String gateway = blank(gatewayId) ? null : TopologyInputs.id(gatewayId, "网关ID");
         if (gateway != null) { where.append(" AND l.gateway_id=?"); args.add(gateway); }
+        if (deviceId != null) { where.append(" AND l.device_id=?"); args.add(TopologyInputs.id(deviceId,"设备ID")); }
         String kindFilter = blank(childKind) ? null : childKind.trim().toUpperCase(java.util.Locale.ROOT);
         if (kindFilter != null) {
             if (!TopologyInputs.CHILD_KINDS.contains(kindFilter)) throw ApiError.bad("关系类型筛选无效");

@@ -1,0 +1,157 @@
+/* The comparison changes only the office surface; the other two roles stay fixed. */
+body[data-layout] {
+  --page:#f2f5fa; --paper:#fff; --ink:#192d48; --muted:#536782;
+  --line:#d9e2ef; --tint:#edf3fc; --accent:#215ac5; --on-accent:white;
+  --red:#ac2c23; --alarm:#fff1ee; --amber:#8d5100; --ok:#066454; --quiet:#eaf6f1;
+  color:var(--ink);background:var(--page);
+}
+body[data-layout=B] {
+  --page:#0b141e; --paper:#111f2c; --ink:#ebf3fa; --muted:#a1b6c8;
+  --line:#304353; --tint:#1a3040; --accent:#6ee2cd; --on-accent:#092a2d;
+  --red:#ffad98; --alarm:#3a2229; --amber:#ffce7e; --ok:#8ae6d4; --quiet:#153a3c;
+  color-scheme:dark;
+}
+body[data-layout=C] {
+  --page:#f7f5ee; --paper:#fffdf7; --ink:#26362e; --muted:#59665c;
+  --line:#d5d6c9; --tint:#eaede2; --accent:#285a48; --on-accent:#fffdf8;
+  --red:#9f3626; --alarm:#fbe8df; --amber:#864a08; --ok:#236045; --quiet:#e6eee4;
+  --book:'Songti SC','STSong','SimSun',serif;
+}
+#compare:not([hidden]) {display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;padding:24px 0}
+.context small {display:block;margin-top:4px}
+.modes {display:flex;padding:4px;gap:3px;border:1px solid var(--line);background:var(--paper);border-radius:9px}
+.modes button {display:flex;align-items:center;justify-content:center;gap:7px;border:none;padding:9px 13px;color:var(--muted);font-size:14px}
+.modes b {font:600 15px/1.2 Consolas,monospace}
+[data-layout] .modes button[aria-pressed=true] {background:var(--accent);color:var(--on-accent)}
+.connection {display:none}
+[data-layout] :is(small,.mark,.sub,.head) {color:var(--muted)}
+[data-layout] :is(.panel,.device,input,main button,footer button) {border-color:var(--line);background:var(--paper)}
+[data-layout] :is(main,footer) button:hover {background:var(--tint);color:var(--ink)}
+[data-layout] :is(main,footer) button:focus-visible,[data-layout] input:focus-visible {outline-color:var(--accent)}
+[data-layout] input::placeholder {color:var(--muted)}
+[data-layout] .spot {color:var(--ink)}
+[data-layout] .spot[aria-pressed=true] {background:var(--tint);box-shadow:inset 4px 0 var(--accent);color:var(--accent)}
+[data-layout] .spot .row {gap:5px}
+[data-layout] .hot {color:var(--red);font-size:13px}
+[data-layout] .amber {color:var(--amber);font-weight:600}
+[data-layout] .strip {background:var(--alarm);color:var(--red);border-color:var(--red)}
+[data-layout] .strip.done {background:var(--quiet);color:var(--ok);border-color:var(--ok)}
+[data-layout] .strip small {color:inherit}
+.strip small span {display:inline-block}
+[data-layout] #clear {color:var(--accent)}
+[data-layout] .strip button {background:transparent;color:inherit;border:1px solid currentColor}
+[data-layout] .strip button:hover {background:var(--paper)}
+[data-layout] .no-alert {background:var(--tint);color:var(--muted);padding:15px 18px;margin:18px 0}
+[data-layout] .count {color:var(--accent);font:600 28px/1 Consolas,monospace}
+[data-layout] .identity h2 {font-size:24px;margin-top:2px}
+[data-layout] .mark {font-size:13px;letter-spacing:.04em}
+[data-layout] .device.head {background:var(--tint)}
+[data-layout] .section {min-height:40px;margin-block:15px 8px}
+[data-layout] .history time {color:var(--muted);font:14px/1.65 Consolas,monospace}
+[data-layout] .history li {border-color:var(--line)}
+[data-layout] .history li:before {background:var(--muted);box-shadow:0 0 0 3px var(--paper)}
+[data-layout] .history li:first-child:before {background:var(--accent)}
+[data-layout] #toField {background:var(--accent);color:var(--on-accent);font-size:14px;padding:7px 14px}
+[data-layout] #toField:hover {filter:brightness(1.1)}
+[data-layout] header {background:#142b49}
+[data-layout] header button[aria-pressed=true] {background:#213d62;box-shadow:inset 0 -3px #94bfff}
+/* A — persistent directory and a column-oriented register. */
+[data-layout=A] .panel {box-shadow:0 3px 8px #18355205}
+[data-layout=A] .aside-head h3 {display:flex;align-items:center;gap:10px;margin-bottom:14px}
+[data-layout=A] .aside-head h3:before {content:'';width:15px;height:15px;background:linear-gradient(90deg,#285bc0 42%,transparent 42% 58%,#285bc0 58%);mask:linear-gradient(#000 42%,transparent 42% 58%,#000 58%)}
+[data-layout=A] .spot {padding-block:20px}
+[data-layout=A] .spot[aria-pressed=true] .row {font-size:16px}
+[data-layout=A] .identity {border-bottom:1px solid var(--line);padding-bottom:16px}
+[data-layout=A] .id {display:flex;align-items:center;gap:10px}
+[data-layout=A] .id:before {content:'';width:13px;height:13px;border-radius:50%;border:2px solid #8196b5;box-shadow:inset 0 0 0 3px white;background:#8196b5}
+/* B — alert first, actual installed devices connected to one point, event rail on the right. */
+[data-layout=B] header {background:var(--paper);border-bottom:1px solid var(--line)}
+[data-layout=B] header button[aria-pressed=true] {background:var(--tint);box-shadow:inset 0 -3px var(--accent)}
+[data-layout=B] :is(button,input,.panel,.strip,.modes) {border-radius:4px}
+[data-layout=B] .layout,[data-layout=C] .layout {display:block}
+:is([data-layout=B],[data-layout=C]) .layout>aside {display:flex;align-items:center;gap:20px;padding:12px 18px;margin-bottom:18px}
+:is([data-layout=B],[data-layout=C]) .aside-head {display:flex;align-items:center;gap:15px;padding:0;flex:0 1 350px}
+:is([data-layout=B],[data-layout=C]) .aside-head h3 {white-space:nowrap;font-size:14px}
+:is([data-layout=B],[data-layout=C]) .aside-head input {margin:0;min-width:0}
+:is([data-layout=B],[data-layout=C]) #points {display:flex;flex:1;gap:10px}
+:is([data-layout=B],[data-layout=C]) .spot {padding:9px 15px;border:1px solid var(--line);box-shadow:none}
+:is([data-layout=B],[data-layout=C]) .spot[aria-pressed=true] {border-color:var(--accent)}
+:is([data-layout=B],[data-layout=C]) .spot small {margin-top:2px;font-size:13px}
+:is([data-layout=B],[data-layout=C]) #detail:has(.identity) {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr);gap:16px;border:0;background:none;padding:0}
+[data-layout=B] .identity {grid-column:1/-1}
+[data-layout=B] .identity>div:first-child {display:flex;align-items:baseline;gap:16px;flex-direction:row-reverse;flex-wrap:wrap}
+[data-layout=B] :is(.strip,.no-alert) {grid-column:1/-1;margin:0;padding:18px 24px}
+[data-layout=B] .strip strong {font-size:21px;margin-right:20px}
+[data-layout=B] .strip small {display:inline-block;font:15px/1.6 Consolas,monospace}
+[data-layout=B] :is(.journal,.inventory) {border:1px solid var(--line);background:var(--paper);padding:18px 22px 24px;border-radius:5px}
+[data-layout=B] .section {margin-top:0}
+[data-layout=B] .inventory {background-image:radial-gradient(#2c414e 1px,transparent 1px);background-size:16px 16px}
+[data-layout=B] .connection {display:table;margin:15px auto 34px;position:relative;padding:6px 14px;border:1px solid #47847f;color:var(--accent);background:#102e35;font-size:14px}
+[data-layout=B] .connection:after {content:'';position:absolute;top:100%;height:18px;border-left:1px solid #47847f;left:50%}
+[data-layout=B] .equipment {display:flex;justify-content:center;gap:16px}
+[data-layout=B] .device.head {display:none}
+[data-layout=B] .device:not(.head) {display:flex;position:relative;flex:1;max-width:50%;flex-direction:column;align-items:start;border:1px solid #43586b;background:#172a3b;border-radius:4px;gap:3px;padding:16px}
+[data-layout=B] .device:not(.head):before {content:'';position:absolute;bottom:100%;height:16px;left:50%;border-left:1px solid #47847f}
+[data-layout=B] .device:nth-child(2):not(:last-child):before {border-top:1px solid #47847f;width:calc(50% + 9px)}
+[data-layout=B] .device:nth-child(3):before {border:solid #47847f;border-width:1px 1px 0 0;left:auto;right:50%;width:calc(50% + 9px)}
+[data-layout=B] .device .id {font-size:21px;color:var(--accent)}
+[data-layout=B] .device span:nth-child(2) {color:var(--muted);margin-bottom:8px}
+[data-layout=B] .device span:nth-child(3):before {content:'通信 · ';color:var(--muted)}
+[data-layout=B] .device span:last-child:before {content:'异常 · ';color:var(--muted);font-weight:400}
+[data-layout=B] .history li {grid-template-columns:1fr;gap:1px;padding-bottom:12px}
+[data-layout=B] .history time {color:var(--accent)}
+/* C — a point's chronological file, with the current devices in the margin. */
+[data-layout=C] header {background:#243c33}
+[data-layout=C] header button[aria-pressed=true] {background:#345346;box-shadow:inset 0 -3px #bed5b7}
+[data-layout=C] :is(button,.panel,.modes,input,.strip) {border-radius:2px}
+[data-layout=C] :is(h1,.identity h2,.journal h3) {font-family:var(--book);font-weight:700}
+[data-layout=C] .layout>aside {border:solid var(--line);border-width:1px 0;background:none;padding-inline:0}
+[data-layout=C] .spot {background:none;border-color:transparent}
+[data-layout=C] .spot[aria-pressed=true] {border-color:transparent;box-shadow:inset 0 -2px var(--accent)}
+[data-layout=C] #detail:has(.identity) {grid-template-areas:'name name' 'log warning' 'log units';grid-template-rows:auto auto 1fr;gap:18px 36px}
+[data-layout=C] .identity {grid-area:name;padding:5px 0 16px;border-bottom:2px solid var(--ink)}
+[data-layout=C] .identity h2 {font-size:36px;letter-spacing:.08em}
+[data-layout=C] .count {font:36px Georgia,serif}
+[data-layout=C] .journal {grid-area:log}
+[data-layout=C] .journal h3 {font-size:22px}
+[data-layout=C] :is(.strip,.no-alert) {grid-area:warning;margin:0;align-self:start}
+[data-layout=C] .strip svg {display:none}
+[data-layout=C] .inventory {grid-area:units;border:1px solid var(--line);padding:10px 20px 16px;background:var(--paper);align-self:start}
+[data-layout=C] .section {margin-top:0}
+[data-layout=C] .device.head {display:none}
+[data-layout=C] .device {grid-template-columns:1fr 1fr;padding:14px 0 0;border-top:1px solid var(--line);border-bottom:none;margin-top:12px}
+[data-layout=C] .device span:nth-child(even) {text-align:right}
+[data-layout=C] .device span:nth-child(3):before {content:'通信 · ';color:var(--muted)}
+[data-layout=C] .history {margin:0}
+[data-layout=C] .history li {padding:22px 0;border:0;border-top:1px solid var(--line);align-items:baseline;grid-template-columns:125px 1fr;font-size:16px}
+[data-layout=C] .history li:before {display:none}
+[data-layout=C] .history time {font-size:16px;color:var(--accent)}
+@media(max-width:970px) {
+  #compare:not([hidden]) {padding-block:18px;gap:12px}
+  :is([data-layout=B],[data-layout=C]) .layout>aside {display:block}
+  :is([data-layout=B],[data-layout=C]) #points:not(:empty) {margin-top:10px}
+  [data-layout=B] #detail:has(.identity) {grid-template-columns:1fr}
+  [data-layout=C] #detail:has(.identity) {gap:14px 18px;grid-template-columns:1fr 330px}
+}
+@media(max-width:750px) {
+  #compare:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr)}
+  .modes button {flex:1;font-size:13px;gap:4px;padding:6px 1px;min-width:0}
+  .modes b {font-size:13px}
+  [data-layout=A] .aside-head h3 {margin-bottom:6px}
+  [data-layout=A] .spot {padding-block:10px}
+  [data-layout] .identity h2 {font-size:21px}
+  [data-layout] .identity {gap:4px}
+  [data-layout] .strip {gap:8px;padding:12px}
+  [data-layout] .strip div {min-width:140px}
+  [data-layout] .strip button {padding:7px 10px}
+  :is([data-layout=B],[data-layout=C]) .spot {padding:8px;flex:1}
+  :is([data-layout=B],[data-layout=C]) .spot .row {line-height:1.25}
+  [data-layout=B] .identity>div:first-child {display:block}
+  [data-layout=B] :is(.journal,.inventory) {padding:12px}
+  [data-layout=B] .device:not(.head) {padding:10px;font-size:13px}
+  [data-layout=B] .device .id {font-size:17px}
+  [data-layout=B] .device span {text-align:left}
+  [data-layout=C] #detail:has(.identity) {grid-template-columns:1fr;grid-template-areas:'name' 'warning' 'log' 'units';grid-template-rows:auto}
+  [data-layout=C] .history li {padding:12px 0;grid-template-columns:1fr;gap:2px}
+  [data-layout=C] .identity h2 {font-size:28px}
+}

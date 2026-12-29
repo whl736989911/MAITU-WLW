@@ -18,7 +18,7 @@ public class ConfigurationDataTransferDomain implements DataTransferDomain {
     private static final Set<String> MANAGEMENT = Set.of("management");
     private static final Set<String> CUSTOMER = Set.of("customer");
     private static final List<String> PRODUCT_COLUMNS = List.of("id", "operation", "name", "manufacturer", "model", "description", "product_id", "base_version_id", "version_id", "expected_revision", "schema_json", "capabilities_json", "battery_low_threshold_json");
-    private static final List<String> RULE_COLUMNS = List.of("id", "name", "event_scope", "receivers_json", "sms_escalation_interval_minutes", "voice_escalation_interval_minutes", "wechat_escalation_interval_minutes", "enabled");
+    private static final List<String> RULE_COLUMNS = List.of("id", "name", "event_scope", "scope_type", "place_id", "point_id", "receivers_json", "sms_escalation_interval_minutes", "voice_escalation_interval_minutes", "wechat_escalation_interval_minutes", "enabled");
     private static final List<String> POLICY_COLUMNS = List.of("id", "operation", "scope", "scope_id", "parameter_key", "value", "expected_revision");
     private static final List<String> CONTACT_COLUMNS = List.of("id", "name", "contact_type", "phone", "enabled", "expected_revision");
     private static final List<String> UNIT_RULE_COLUMNS = RULE_COLUMNS;
@@ -123,13 +123,14 @@ public class ConfigurationDataTransferDomain implements DataTransferDomain {
         List<NotificationInputs.Receiver> receivers=new ArrayList<>();
         for(JsonNode r:receiversNode)receivers.add(new NotificationInputs.Receiver(text(r,"channel"),text(r,"contact_id"),number(r,"level")));
         Long sms=nullableLong(c.get("sms_escalation_interval_minutes")),voice=nullableLong(c.get("voice_escalation_interval_minutes")),wechat=nullableLong(c.get("wechat_escalation_interval_minutes"));
-        return new NotificationInputs.Rule(required(c,"name"),false,required(c,"event_scope"),receivers,sms,voice,wechat,null,"Data transfer draft");
+        return new NotificationInputs.Rule(required(c,"name"),false,required(c,"event_scope"),receivers,sms,voice,wechat,null,"Data transfer draft",blankNull(c.get("scope_type")),blankNull(c.get("place_id")),blankNull(c.get("point_id")));
     }
     private void validateRule(Map<String,String> c,AuthService.Identity actor,String tenant,boolean customer) {
         // IDs are export-only selectors; apply always creates a new disabled rule with id=null.
         var in=ruleInput(c,customer);
         applyRuleValidation(in);
         String owner=customer?customerTenant(actor,tenant):tenant;
+        NotificationConfigCommands.ruleTarget(jdbc,deviceAccess,actor.user().id(),owner,in,null);
         for(var receiver:in.receivers()) {
             var rows=jdbc.query("SELECT enabled FROM notification_contacts WHERE tenant_id=? AND id=?",(rs,n)->rs.getBoolean(1),owner,receiver.contactId());
             if(rows.isEmpty()||!rows.getFirst())throw ApiError.conflict("CONTACT_UNAVAILABLE","规则接收人不存在或已停用");
@@ -141,12 +142,12 @@ public class ConfigurationDataTransferDomain implements DataTransferDomain {
         return own;
     }
 
-    private void applyRuleValidation(NotificationInputs.Rule in) { NotificationConfigCommands.receivers(in); NotificationPolicy.text(in.name(),Limits.NOTIFICATION_NAME_MAX); NotificationPolicy.choice(in.eventScope(),List.of("FIRE","FAULT")); }
+    private void applyRuleValidation(NotificationInputs.Rule in) { NotificationConfigCommands.receivers(in); NotificationPolicy.text(in.name(),Limits.NOTIFICATION_NAME_MAX); NotificationPolicy.choice(in.eventScope(),List.of("FIRE")); }
     private String applyRule(Map<String,String> c,AuthService.Identity actor,String tenant,String reason,String key,boolean customer) {
         if(!"false".equalsIgnoreCase(required(c,"enabled")))throw ApiError.bad("仅允许创建禁用草稿，不可更新已有规则");
         if(customer)customerTenant(actor,tenant);else if(blank(tenant))throw ApiError.bad("规则草稿必须指定单位");
         NotificationInputs.Rule parsed=ruleInput(c,customer);
-        NotificationInputs.Rule command=new NotificationInputs.Rule(parsed.name(),false,parsed.eventScope(),parsed.receivers(),parsed.smsEscalationIntervalMinutes(),parsed.voiceEscalationIntervalMinutes(),parsed.wechatEscalationIntervalMinutes(),null,reason);
+        NotificationInputs.Rule command=new NotificationInputs.Rule(parsed.name(),false,parsed.eventScope(),parsed.receivers(),parsed.smsEscalationIntervalMinutes(),parsed.voiceEscalationIntervalMinutes(),parsed.wechatEscalationIntervalMinutes(),null,reason,parsed.scopeType(),parsed.placeId(),parsed.pointId());
         return (customer?customerNotifications.rule(actor,null,key,command,"data-transfer"):notifications.rule(actor,tenant,null,key,command,"data-transfer")).get("id").toString();
     }
 
@@ -234,7 +235,7 @@ public class ConfigurationDataTransferDomain implements DataTransferDomain {
         return new ExportData(RULE_COLUMNS,rows);
     }
     private List<String> ruleRow(Map<String,Object> r) {
-        try {return List.of(Objects.toString(r.get("id"),""),Objects.toString(r.get("name"),""),Objects.toString(r.get("event_scope"),""),mapper.writeValueAsString(r.get("receivers")),Objects.toString(r.get("sms_escalation_interval_minutes"),"0"),Objects.toString(r.get("voice_escalation_interval_minutes"),"0"),Objects.toString(r.get("wechat_escalation_interval_minutes"),""),"false");} catch(Exception e){throw new IllegalStateException(e);}
+        try {return List.of(Objects.toString(r.get("id"),""),Objects.toString(r.get("name"),""),Objects.toString(r.get("event_scope"),""),Objects.toString(r.get("scope_type"),"UNIT"),Objects.toString(r.get("place_id"),""),Objects.toString(r.get("point_id"),""),mapper.writeValueAsString(r.get("receivers")),Objects.toString(r.get("sms_escalation_interval_minutes"),"0"),Objects.toString(r.get("voice_escalation_interval_minutes"),"0"),Objects.toString(r.get("wechat_escalation_interval_minutes"),""),"false");} catch(Exception e){throw new IllegalStateException(e);}
     }
     private ExportData exportContacts(AuthService.Identity actor,String tenant,ScopeFilter.Selection selection) {
         if(!"customer".equals(actor.audience()))throw ApiError.forbidden("单位联系人仅向本单位客户管理员开放");

@@ -130,7 +130,7 @@ public class PlaceTransferService {
         }
         if(selected.size()>5000)throw ApiError.bad("单次移交位置超过安全上限");
         var allDevices=jdbc.query("SELECT d.id,d.place_id,d.revision,COALESCE(a.total,0),COALESCE(b.total,0) FROM devices d " +
-            "LEFT JOIN (SELECT device_id,COUNT(*) AS total FROM alarms WHERE tenant_id=? AND physical_state='FIRE' AND is_simulated=FALSE GROUP BY device_id) a ON a.device_id=d.id " +
+            "LEFT JOIN (SELECT device_id,COUNT(*) AS total FROM alarms WHERE tenant_id=? AND history_only=FALSE AND group_head=TRUE AND COALESCE(group_physical_state,physical_state)='FIRE' AND is_simulated=FALSE GROUP BY device_id) a ON a.device_id=d.id " +
             "LEFT JOIN (SELECT ab.device_id,COUNT(*) AS total FROM active_source_bindings ab JOIN devices bd ON bd.id=ab.device_id WHERE bd.tenant_id=? GROUP BY ab.device_id) b ON b.device_id=d.id " +
             "WHERE d.tenant_id=? AND d.archived_at IS NULL ORDER BY d.id",
             (r,n)->new Device(r.getString(1),r.getString(2),r.getLong(3),r.getLong(4),r.getLong(5)),tenant,tenant,tenant);

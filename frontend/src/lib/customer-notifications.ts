@@ -1,10 +1,10 @@
 import { request } from './api'
-import { notificationContact, notificationRule, type NotificationContact, type NotificationRule } from './notifications'
+import { notificationContact, notificationRule, notificationRuleTargets, type NotificationContact, type NotificationRule, type NotificationRuleScopeType, type NotificationRuleTargets } from './notifications'
 import type { Paginated } from './types'
 
 export interface CustomerNotificationSettings { tenant_id: string }
 export interface CustomerContactInput { name: string; contact_type: string; phone: string | null; wechat_binding_id?: string; enabled: boolean; expected_revision?: number; reason: string }
-export interface CustomerRuleInput { name: string; enabled: boolean; event_scope: 'FIRE' | 'FAULT'; receivers: Array<{ channel: 'SMS' | 'VOICE' | 'WECHAT'; contact_id: string; level: number }>; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null; expected_revision?: number; reason: string }
+export interface CustomerRuleInput { name: string; enabled: boolean; event_scope: 'FIRE'; scope_type: NotificationRuleScopeType; place_id: string | null; point_id: string | null; receivers: Array<{ channel: 'SMS' | 'VOICE' | 'WECHAT'; contact_id: string; level: number }>; sms_escalation_interval_minutes: number | null; voice_escalation_interval_minutes: number | null; wechat_escalation_interval_minutes: number | null; expected_revision?: number; reason: string }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 function page<T>(text: string, expected: number, decode: (value: unknown) => T): Paginated<T> {
@@ -18,6 +18,7 @@ export const customerNotificationApi = {
     return request<Paginated<NotificationRule>>(`/customer/notification-settings/rules?${params}`, { tenantScoped: true, signal, decode: text => page(text, pageNumber, notificationRule) })
   },
   settings: (signal?: AbortSignal) => request<CustomerNotificationSettings>('/customer/notification-settings', { tenantScoped: true, signal, decode: text => { const v: unknown = JSON.parse(text); if (!object(v) || typeof v.tenant_id !== 'string' || !v.tenant_id) throw new Error('单位通知配置响应格式无效'); return { tenant_id: v.tenant_id } } }),
+  targets: (signal?: AbortSignal) => request<NotificationRuleTargets>('/customer/notification-settings/targets', { tenantScoped: true, signal, decode: text => notificationRuleTargets(JSON.parse(text)) }),
   contacts: (pageNumber: number, keyword = '', signal?: AbortSignal) => {
     const params = new URLSearchParams({ page: String(pageNumber), size: '20' }); if (keyword) params.set('keyword', keyword)
     return request<Paginated<NotificationContact>>(`/customer/notification-settings/contacts?${params}`, { tenantScoped: true, signal, decode: text => page(text, pageNumber, notificationContact) })

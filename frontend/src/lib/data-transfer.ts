@@ -18,7 +18,7 @@ export interface DataTransferJobRow { row_no: number; status: 'PENDING' | 'SUCCE
 export interface DataTransferErrorRow { row_no: number; errors: string[] }
 export type DataTransferRows = DataTransferJobRow[]
 export type DataTransferErrors = DataTransferErrorRow[]
-export interface DataTransferExport { id: string; kind: DataTransferKind; tenant_id: string | null; format: DataTransferFormat; status: 'COMPLETED' | 'EXPIRED'; content_sha256: string; row_count: number; created_at: string; expires_at: string }
+export interface DataTransferExport { id: string; kind: DataTransferKind | 'ANALYSIS_REPORT'; tenant_id: string | null; format: DataTransferFormat | 'PDF'; status: 'COMPLETED' | 'EXPIRED'; content_sha256: string; row_count: number; created_at: string; expires_at: string }
 export interface TransferScope { tenant_id?: string; filters?: Record<string, string | number | boolean | null>; selected_ids?: string[] }
 
 export const dataTransferLabels: Record<DataTransferKind, string> = {
@@ -98,11 +98,14 @@ function jobValue(value: unknown): DataTransferJob {
 function exportValue(value: unknown): DataTransferExport {
   const row = object(value)
   if (row.status !== 'COMPLETED' && row.status !== 'EXPIRED') throw new Error('导出状态未确认')
-  return { id: text(row.id), kind: kindValue(row.kind), tenant_id: tenantValue(row.tenant_id), format: formatValue(row.format), status: row.status, content_sha256: digest(row.content_sha256), row_count: natural(row.row_count), created_at: timestamp(row.created_at), expires_at: timestamp(row.expires_at) }
+  const kind = row.kind === 'ANALYSIS_REPORT' ? row.kind : kindValue(row.kind)
+  const format = kind === 'ANALYSIS_REPORT' && row.format === 'PDF' ? 'PDF' : formatValue(row.format)
+  if (kind === 'ANALYSIS_REPORT' && format === 'CSV') throw new Error('分析报告格式无效')
+  return { id: text(row.id), kind, tenant_id: tenantValue(row.tenant_id), format, status: row.status, content_sha256: digest(row.content_sha256), row_count: natural(row.row_count), created_at: timestamp(row.created_at), expires_at: timestamp(row.expires_at) }
 }
 function fileValue(raw: string): DataTransferFile {
   const row = object(decodeDocument(raw)), filename = text(row.filename), mediaType = text(row.media_type), base64 = text(row.content_base64)
-  if (!filename || /[\\/\u0000-\u001f]/.test(filename) || !(mediaType.startsWith('text/csv') || mediaType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') || base64.length % 4 !== 0) throw new Error('数据文件内容未确认')
+  if (!filename || /[\\/\u0000-\u001f]/.test(filename) || !(mediaType.startsWith('text/csv') || mediaType === 'application/pdf' || mediaType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') || base64.length % 4 !== 0) throw new Error('数据文件内容未确认')
   return { filename, media_type: mediaType, content_base64: base64, ...(row.content_sha256 == null ? {} : { content_sha256: digest(row.content_sha256) }) }
 }
 function artifactValue(raw: string): DataTransferFile {

@@ -45,14 +45,22 @@ public class DutyQueries {
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Page<FaultEvent> faults(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,String handlingState,int page,Integer requestedSize) {
-        return faultPage(actor,tenant,selection,keyword,from,to,page,requestedSize,null,handlingState);
+        return faults(actor,tenant,selection,keyword,from,to,handlingState,page,requestedSize,false);
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Page<FaultEvent> faults(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,String handlingState,int page,Integer requestedSize,boolean customer) {
+        return faultPage(actor,tenant,selection,keyword,from,to,page,requestedSize,null,handlingState,customer);
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Page<FaultEvent> faultsForDevice(String actor,String tenant,ScopeFilter.Selection selection,String deviceId,String keyword,OffsetDateTime from,OffsetDateTime to,String handlingState,int page,Integer requestedSize) {
-        if(deviceId==null||deviceId.isBlank())throw ApiError.bad("设备ID无效");
-        return faultPage(actor,tenant,selection,keyword,from,to,page,requestedSize,deviceId,handlingState);
+        return faultsForDevice(actor,tenant,selection,deviceId,keyword,from,to,handlingState,page,requestedSize,false);
     }
-    private Page<FaultEvent> faultPage(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,int page,Integer requestedSize,String deviceId,String handlingState) {
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Page<FaultEvent> faultsForDevice(String actor,String tenant,ScopeFilter.Selection selection,String deviceId,String keyword,OffsetDateTime from,OffsetDateTime to,String handlingState,int page,Integer requestedSize,boolean customer) {
+        if(deviceId==null||deviceId.isBlank())throw ApiError.bad("设备ID无效");
+        return faultPage(actor,tenant,selection,keyword,from,to,page,requestedSize,deviceId,handlingState,customer);
+    }
+    private Page<FaultEvent> faultPage(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,int page,Integer requestedSize,String deviceId,String handlingState,boolean customer) {
         String handlingClause=switch(handlingState==null||handlingState.isBlank()?"":handlingState){
             case ""->"";
             case "UNRECORDED"->" AND h.event_id IS NULL";
@@ -62,8 +70,8 @@ public class DutyQueries {
         };
         var pagination=Pagination.of(page,requestedSize,sizes.defaultPageSize());
         if(selection.empty()) return new Page<>(java.util.List.of(),0,pagination.page(),pagination.size());
-        var accessClause=access.predicate(actor,"e.tenant_id","e.device_id");
-        var treeClause=scope.alarmDevices("e",selection.tenantIds(),selection.placeIds());
+        var accessClause=EventHistorySql.access(access,actor,"e.tenant_id","e.device_id","e.place_id","e.location_kind",customer);
+        var treeClause=scope.historyEvents("e",selection);
         var args=new ArrayList<Object>();
         if(tenant!=null) args.add(tenant);
         if(deviceId!=null) args.add(deviceId);
@@ -73,33 +81,37 @@ public class DutyQueries {
         if(deviceId!=null) where.append(" AND e.device_id=?");
         where.append(accessClause.and()).append(treeClause.and());
         where.append(handlingClause);
-        if(keyword!=null&&!keyword.isBlank()) { where.append(" AND (LOWER(COALESCE(d.name,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(d.address,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(e.method,'')) LIKE LOWER(?) ESCAPE '!')"); var like=LiteralLike.contains(keyword); args.add(like);args.add(like);args.add(like); }
+        if(keyword!=null&&!keyword.isBlank()) { where.append(" AND (LOWER(COALESCE(d.name,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(CASE WHEN e.location_kind IS NULL THEN d.address ELSE e.location_address END,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(e.method,'')) LIKE LOWER(?) ESCAPE '!')"); var like=LiteralLike.contains(keyword); args.add(like);args.add(like);args.add(like); }
         if(from!=null){where.append(" AND e.observed_at>=?");args.add(from);}
         if(to!=null){where.append(" AND e.observed_at<?");args.add(to);}
         String base=" FROM legacy_ingest_events e LEFT JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id LEFT JOIN duty_fault_handlings h ON h.event_id=e.id AND h.tenant_id=e.tenant_id LEFT JOIN hikvision_fault_state hf ON hf.normalized_event_id=e.id LEFT JOIN raw_messages rm ON rm.id=e.raw_message_id AND rm.tenant_id=e.tenant_id";
         long total=jdbc.queryForObject("SELECT COUNT(*)"+base+where,Long.class,args.toArray());
         args.add(pagination.size());args.add(pagination.offset());
-        var items=jdbc.query("SELECT e.id,e.tenant_id,e.device_id,e.kind,e.method,e.params_json,e.observed_at,e.created_at,COALESCE(m.vendor_platform,e.source_platform) AS vendor_platform,m.payload_raw,COALESCE(m.received_at,rm.received_at) AS received_at,d.name AS device_name,d.address AS device_address,d.place_id,h.handled AS handling_handled,h.note AS handling_note,h.revision AS handling_revision,h.updated_by AS handling_updated_by,h.updated_at AS handling_updated_at,hf.source_fault_id,hf.source_recovered AS source_recovered,hf.source_stop_time AS source_recovered_at"+base+" LEFT JOIN legacy_ingest_messages m ON m.id=e.message_id AND m.tenant_id=e.tenant_id"+where+" ORDER BY e.observed_at DESC NULLS LAST,e.created_at DESC,e.id LIMIT ? OFFSET ?",DutyQueries::row,args.toArray());
+        var items=jdbc.query("SELECT e.id,e.tenant_id,e.device_id,e.kind,e.method,e.params_json,e.observed_at,e.created_at,COALESCE(m.vendor_platform,e.source_platform) AS vendor_platform,m.payload_raw,COALESCE(m.received_at,rm.received_at) AS received_at,d.name AS device_name,CASE WHEN e.location_kind IS NULL THEN d.address ELSE e.location_address END AS device_address,CASE WHEN e.location_kind IS NULL THEN d.place_id ELSE e.place_id END AS place_id,h.handled AS handling_handled,h.note AS handling_note,h.revision AS handling_revision,h.updated_by AS handling_updated_by,h.updated_at AS handling_updated_at,hf.source_fault_id,hf.source_recovered AS source_recovered,hf.source_stop_time AS source_recovered_at"+base+" LEFT JOIN legacy_ingest_messages m ON m.id=e.message_id AND m.tenant_id=e.tenant_id"+where+" ORDER BY e.observed_at DESC NULLS LAST,e.created_at DESC,e.id LIMIT ? OFFSET ?",DutyQueries::row,args.toArray());
         return new Page<>(items,total,pagination.page(),pagination.size());
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Page<DeviceFaultSummary> deviceFaults(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,int page,Integer requestedSize) {
+        return deviceFaults(actor,tenant,selection,keyword,from,to,page,requestedSize,false);
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Page<DeviceFaultSummary> deviceFaults(String actor,String tenant,ScopeFilter.Selection selection,String keyword,OffsetDateTime from,OffsetDateTime to,int page,Integer requestedSize,boolean customer) {
         var pagination=Pagination.of(page,requestedSize,sizes.defaultPageSize());
         if(selection.empty()) return new Page<>(List.of(),0,pagination.page(),pagination.size());
-        var accessClause=access.predicate(actor,"e.tenant_id","e.device_id");
-        var treeClause=scope.alarmDevices("e",selection.tenantIds(),selection.placeIds());
+        var accessClause=EventHistorySql.access(access,actor,"e.tenant_id","e.device_id","e.place_id","e.location_kind",customer);
+        var treeClause=scope.historyEvents("e",selection);
         var args=new ArrayList<Object>();
         var where=new StringBuilder(" WHERE e.kind='FAULT' AND e.device_id IS NOT NULL AND d.is_simulated=FALSE");
         if(tenant!=null){where.append(" AND e.tenant_id=?");args.add(tenant);}
         where.append(accessClause.and()).append(treeClause.and());
         args.addAll(accessClause.bindings());args.addAll(treeClause.bindings());
-        if(keyword!=null&&!keyword.isBlank()) { where.append(" AND (LOWER(COALESCE(d.name,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(d.address,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(e.method,'')) LIKE LOWER(?) ESCAPE '!')"); var like=LiteralLike.contains(keyword);args.add(like);args.add(like);args.add(like); }
+        if(keyword!=null&&!keyword.isBlank()) { where.append(" AND (LOWER(COALESCE(d.name,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(CASE WHEN e.location_kind IS NULL THEN d.address ELSE e.location_address END,'')) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(e.method,'')) LIKE LOWER(?) ESCAPE '!')"); var like=LiteralLike.contains(keyword);args.add(like);args.add(like);args.add(like); }
         if(from!=null){where.append(" AND e.observed_at>=?");args.add(from);}
         if(to!=null){where.append(" AND e.observed_at<?");args.add(to);}
         String fromSql=" FROM legacy_ingest_events e JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id LEFT JOIN legacy_ingest_messages m ON m.id=e.message_id AND m.tenant_id=e.tenant_id LEFT JOIN raw_messages rm ON rm.id=e.raw_message_id AND rm.tenant_id=e.tenant_id";
         long total=jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT e.tenant_id,e.device_id"+fromSql+where+" GROUP BY e.tenant_id,e.device_id) device_groups",Long.class,args.toArray());
         var aggregateArgs=new ArrayList<Object>(args);aggregateArgs.add(pagination.size());aggregateArgs.add(pagination.offset());
-        var groups=jdbc.query("SELECT e.tenant_id,e.device_id,d.name,d.address,d.place_id,COUNT(*) AS event_count,MAX(e.observed_at) AS latest_observed_at,MAX(COALESCE(m.received_at,rm.received_at)) AS latest_received_at"+fromSql+where+" GROUP BY e.tenant_id,e.device_id,d.name,d.address,d.place_id ORDER BY MAX(COALESCE(m.received_at,rm.received_at)) DESC NULLS LAST,d.name,e.tenant_id,e.device_id LIMIT ? OFFSET ?",
+        var groups=jdbc.query("SELECT e.tenant_id,e.device_id,d.name,COALESCE(MAX(CASE WHEN e.location_kind IS NOT NULL THEN e.location_address END),MAX(CASE WHEN e.location_kind IS NULL THEN d.address END)) AS address,COALESCE(MAX(CASE WHEN e.location_kind IS NOT NULL THEN e.place_id END),MAX(CASE WHEN e.location_kind IS NULL THEN d.place_id END)) AS place_id,COUNT(*) AS event_count,MAX(e.observed_at) AS latest_observed_at,MAX(COALESCE(m.received_at,rm.received_at)) AS latest_received_at"+fromSql+where+" GROUP BY e.tenant_id,e.device_id,d.name ORDER BY MAX(COALESCE(m.received_at,rm.received_at)) DESC NULLS LAST,d.name,e.tenant_id,e.device_id LIMIT ? OFFSET ?",
             (rs,n)->new DeviceFaultSummary(rs.getString("tenant_id"),rs.getString("device_id"),rs.getString("name"),rs.getString("address"),rs.getString("place_id"),rs.getLong("event_count"),List.of(),rs.getObject("latest_observed_at",OffsetDateTime.class),rs.getObject("latest_received_at",OffsetDateTime.class)),aggregateArgs.toArray());
         if(groups.isEmpty()) return new Page<>(groups,total,pagination.page(),pagination.size());
         var typeWhere=new StringBuilder(where).append(" AND (");
@@ -126,12 +138,14 @@ public class DutyQueries {
         return new Page<>(items,total,pagination.page(),pagination.size());
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
-    public FaultEvent fault(String actor,String tenant,ScopeFilter.Selection selection,String id) {
+    public FaultEvent fault(String actor,String tenant,ScopeFilter.Selection selection,String id) { return fault(actor,tenant,selection,id,false); }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public FaultEvent fault(String actor,String tenant,ScopeFilter.Selection selection,String id,boolean customer) {
         if(selection.empty()) throw ApiError.missing();
-        var accessClause=access.predicate(actor,"e.tenant_id","e.device_id");
-        var treeClause=scope.alarmDevices("e",selection.tenantIds(),selection.placeIds());
+        var accessClause=EventHistorySql.access(access,actor,"e.tenant_id","e.device_id","e.place_id","e.location_kind",customer);
+        var treeClause=scope.historyEvents("e",selection);
         var args=new ArrayList<Object>();args.add(id);if(tenant!=null)args.add(tenant);args.addAll(accessClause.bindings());args.addAll(treeClause.bindings());
-        var rows=jdbc.query("SELECT e.id,e.tenant_id,e.device_id,e.kind,e.method,e.params_json,e.observed_at,e.created_at,COALESCE(m.vendor_platform,e.source_platform) AS vendor_platform,m.payload_raw,COALESCE(m.received_at,rm.received_at) AS received_at,d.name AS device_name,d.address AS device_address,d.place_id,h.handled AS handling_handled,h.note AS handling_note,h.revision AS handling_revision,h.updated_by AS handling_updated_by,h.updated_at AS handling_updated_at,hf.source_fault_id,hf.source_recovered AS source_recovered,hf.source_stop_time AS source_recovered_at FROM legacy_ingest_events e LEFT JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id LEFT JOIN duty_fault_handlings h ON h.event_id=e.id AND h.tenant_id=e.tenant_id LEFT JOIN hikvision_fault_state hf ON hf.normalized_event_id=e.id LEFT JOIN legacy_ingest_messages m ON m.id=e.message_id AND m.tenant_id=e.tenant_id LEFT JOIN raw_messages rm ON rm.id=e.raw_message_id AND rm.tenant_id=e.tenant_id WHERE e.id=? AND e.kind='FAULT' AND d.is_simulated=FALSE"+(tenant==null?"":" AND e.tenant_id=?")+accessClause.and()+treeClause.and(),DutyQueries::row,args.toArray());
+        var rows=jdbc.query("SELECT e.id,e.tenant_id,e.device_id,e.kind,e.method,e.params_json,e.observed_at,e.created_at,COALESCE(m.vendor_platform,e.source_platform) AS vendor_platform,m.payload_raw,COALESCE(m.received_at,rm.received_at) AS received_at,d.name AS device_name,CASE WHEN e.location_kind IS NULL THEN d.address ELSE e.location_address END AS device_address,CASE WHEN e.location_kind IS NULL THEN d.place_id ELSE e.place_id END AS place_id,h.handled AS handling_handled,h.note AS handling_note,h.revision AS handling_revision,h.updated_by AS handling_updated_by,h.updated_at AS handling_updated_at,hf.source_fault_id,hf.source_recovered AS source_recovered,hf.source_stop_time AS source_recovered_at FROM legacy_ingest_events e LEFT JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id LEFT JOIN duty_fault_handlings h ON h.event_id=e.id AND h.tenant_id=e.tenant_id LEFT JOIN hikvision_fault_state hf ON hf.normalized_event_id=e.id LEFT JOIN legacy_ingest_messages m ON m.id=e.message_id AND m.tenant_id=e.tenant_id LEFT JOIN raw_messages rm ON rm.id=e.raw_message_id AND rm.tenant_id=e.tenant_id WHERE e.id=? AND e.kind='FAULT' AND d.is_simulated=FALSE"+(tenant==null?"":" AND e.tenant_id=?")+accessClause.and()+treeClause.and(),DutyQueries::row,args.toArray());
         if(rows.isEmpty()) throw ApiError.missing(); return rows.getFirst();
     }
     static FaultEvent row(ResultSet rs,int n)throws SQLException {

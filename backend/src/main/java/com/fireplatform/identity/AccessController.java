@@ -31,12 +31,6 @@ public class AccessController {
         return queries.roles(userType, page(request), size(request),request.getParameter("keyword"));
     }
 
-    @GetMapping("/api/customer/roles")
-    public Page<AccessModels.Role> customerRoles(HttpServletRequest request) {
-        security.require(request, "roles:read", "customer");
-        query(request, Set.of("page", "size","keyword"));
-        return queries.roles("CUSTOMER", page(request), size(request),request.getParameter("keyword"));
-    }
 
     @PostMapping("/api/management/roles")
     public AccessModels.Role createRole(@RequestHeader(value = "Idempotency-Key", required = false) String key,
@@ -62,9 +56,9 @@ public class AccessController {
         return roles.delete(actor, id, key, body, RequestContext.requestId(request));
     }
 
-    @GetMapping("/api/{audience:management|customer}/users/{id}/access")
-    public AccessModels.UserAccess customerAccess(@PathVariable String audience, @PathVariable String id, HttpServletRequest request) {
-        security.require(request, "users:read", audience);
+    @GetMapping("/api/management/users/{id}/access")
+    public AccessModels.UserAccess customerAccess(@PathVariable String id, HttpServletRequest request) {
+        security.require(request, "users:read", "management");
         query(request, Set.of());
         return access.readAccess("CUSTOMER", security.tenant(request), id);
     }
@@ -76,11 +70,11 @@ public class AccessController {
         return access.readAccess("PLATFORM", null, id);
     }
 
-    @PutMapping("/api/{audience:management|customer}/users/{id}/access/roles")
-    public AccessModels.UserAccess assignCustomerRoles(@PathVariable String audience, @PathVariable String id,
+    @PutMapping("/api/management/users/{id}/access/roles")
+    public AccessModels.UserAccess assignCustomerRoles(@PathVariable String id,
                                                        @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                        @Valid @RequestBody AccessInputs.AssignRoles body, HttpServletRequest request) {
-        var actor = security.require(request, "users:assign-roles", audience);
+        var actor = security.require(request, "users:assign-roles", "management");
         params(request, Set.of());
         return access.assignRoles(actor, "CUSTOMER", security.tenant(request), id, key, body, RequestContext.requestId(request));
     }
@@ -94,9 +88,9 @@ public class AccessController {
         return access.assignRoles(actor, "PLATFORM", null, id, key, body, RequestContext.requestId(request));
     }
 
-    @GetMapping("/api/{audience:management|customer}/users/{id}/scope")
-    public AccessModels.DeviceScope customerScope(@PathVariable String audience, @PathVariable String id, HttpServletRequest request) {
-        var actor = security.require(request, "users:read", audience);
+    @GetMapping("/api/management/users/{id}/scope")
+    public AccessModels.DeviceScope customerScope(@PathVariable String id, HttpServletRequest request) {
+        var actor = security.require(request, "users:read", "management");
         query(request, Set.of());
         return access.readScope(actor, "CUSTOMER", security.tenant(request), id);
     }
@@ -108,11 +102,11 @@ public class AccessController {
         return access.readScope(actor, "PLATFORM", security.tenant(request), id);
     }
 
-    @PutMapping("/api/{audience:management|customer}/users/{id}/scope")
-    public AccessModels.DeviceScope assignCustomerScope(@PathVariable String audience, @PathVariable String id,
+    @PutMapping("/api/management/users/{id}/scope")
+    public AccessModels.DeviceScope assignCustomerScope(@PathVariable String id,
                                                         @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                                         @Valid @RequestBody AccessInputs.AssignScope body, HttpServletRequest request) {
-        var actor = security.require(request, "users:assign-scope", audience);
+        var actor = security.require(request, "users:assign-scope", "management");
         params(request, Set.of());
         return access.assignScope(actor, "CUSTOMER", security.tenant(request), id, key, body, RequestContext.requestId(request));
     }

@@ -20,6 +20,7 @@ public class ReparseCommands {
         String actor=identity.user().id();
         var fact=captures.read(tenant,rawId);
         devices.requireDevice(actor,tenant,fact.deviceId());
+        if(fact.payload()==null) throw ApiError.conflict("PAYLOAD_REMOVED","该消息原文已清理，不能重解析");
         if(!"BOUND".equals(fact.bindingState()) || fact.productVersionId()==null) throw ApiError.conflict("CAPTURED_VERSION_REQUIRED","该报文未绑定可用版本，不能重解析");
         var existing=jdbc.queryForList("SELECT id FROM reparse_jobs WHERE raw_message_id=? AND tenant_id=?",String.class,rawId,tenant);
         if(!existing.isEmpty()) throw ApiError.conflict("REPARSE_ALREADY_EXISTS","该消息已有重解析任务");

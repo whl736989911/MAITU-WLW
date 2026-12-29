@@ -98,7 +98,7 @@ class AliyunAmbiguousRefundRetryRegressionTest {
             baseConfiguration, channelPolicies, time, new NotificationSpool(spool), true,
             mock(AlarmSessionNotificationGate.class),
             mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),
-            NotificationIntegrationTest.notificationRuntime());
+            NotificationIntegrationTest.notificationRuntime(),new com.fireplatform.notification.NotificationRecipients(jdbc));
 
         worker.dispatchInitialAlarm("tenant-a", alarm);
 
@@ -118,6 +118,8 @@ class AliyunAmbiguousRefundRetryRegressionTest {
         soft.assertThat(voiceUsed).as("reservation retained for an ambiguous VOICE").isEqualTo(1L);
         soft.assertThat(consumes).as("one retained CONSUME per channel").isEqualTo(2L);
         soft.assertThat(refunds).as("ambiguous submissions must never be refunded").isZero();
+        soft.assertThat(jdbc.queryForList("SELECT settlement_state FROM notification_provider_attempts WHERE alarm_id=? AND status='UNKNOWN'",String.class,alarm))
+            .containsExactly("RESERVED","RESERVED");
         soft.assertAll();
     }
 }

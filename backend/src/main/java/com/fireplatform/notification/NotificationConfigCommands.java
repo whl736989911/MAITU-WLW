@@ -12,8 +12,32 @@ import static com.fireplatform.notification.NotificationReads.*;
 @Service
 public class NotificationConfigCommands {
     public record Reference(String id) { }
-    private final JdbcTemplate jdbc; private final ExecutionAuthorization auth; private final TenantFence tenants; private final ContactPhoneStorage phones; private final NotificationReads reads; private final IdempotencyStore idem; private final DatabaseTime time; private final AuditService audit; private final com.fireplatform.notification.officialaccount.WechatOfficialAccountBindingService wechatBindings;
-    public NotificationConfigCommands(JdbcTemplate jdbc,ExecutionAuthorization auth,TenantFence tenants,ContactPhoneStorage phones,NotificationReads reads,IdempotencyStore idem,DatabaseTime time,AuditService audit,com.fireplatform.notification.officialaccount.WechatOfficialAccountBindingService wechatBindings){this.jdbc=jdbc;this.auth=auth;this.tenants=tenants;this.phones=phones;this.reads=reads;this.idem=idem;this.time=time;this.audit=audit;this.wechatBindings=wechatBindings;}
+    private final JdbcTemplate jdbc; private final ExecutionAuthorization auth; private final TenantFence tenants; private final ContactPhoneStorage phones; private final NotificationReads reads; private final IdempotencyStore idem; private final DatabaseTime time; private final AuditService audit; private final com.fireplatform.notification.officialaccount.WechatOfficialAccountBindingService wechatBindings; private final DeviceAccessScope scope;
+    public NotificationConfigCommands(JdbcTemplate jdbc,ExecutionAuthorization auth,TenantFence tenants,ContactPhoneStorage phones,NotificationReads reads,IdempotencyStore idem,DatabaseTime time,AuditService audit,com.fireplatform.notification.officialaccount.WechatOfficialAccountBindingService wechatBindings,DeviceAccessScope scope){this.jdbc=jdbc;this.auth=auth;this.tenants=tenants;this.phones=phones;this.reads=reads;this.idem=idem;this.time=time;this.audit=audit;this.wechatBindings=wechatBindings;this.scope=scope;}
+    public record RuleTarget(String scopeType,String placeId,String pointId) { }
+    private static String blank(String value){return value==null||value.isBlank()?null:value;}
+    /** Preserve an existing scope when older clients omit all target fields; never silently widen on edit. */
+    public static RuleTarget ruleTarget(JdbcTemplate jdbc,DeviceAccessScope scope,String actorId,String tenant,NotificationInputs.Rule in,Map<String,Object> current){
+        String type=blank(in.scopeType()),place=blank(in.placeId()),point=blank(in.pointId());
+        if(type==null&&place==null&&point==null&&current!=null){
+            type=blank((String)current.get("scope_type"));if(type==null)type="UNIT";
+            place=blank((String)current.get("place_id"));point=blank((String)current.get("point_id"));
+            return new RuleTarget(type,place,point);
+        }
+        if(type==null)type=point!=null?"POINT":place!=null?"PLACE":"UNIT";
+        return switch(NotificationPolicy.choice(type,List.of("UNIT","PLACE","POINT"))){
+            case "UNIT" -> {if(place!=null||point!=null)throw ApiError.bad("单位接收规则不能指定位置或安装点");yield new RuleTarget("UNIT",null,null);}
+            case "PLACE" -> {if(point!=null)throw ApiError.bad("位置接收规则不能指定安装点");place=NotificationPolicy.id(place);if(jdbc.queryForList("SELECT id FROM places WHERE tenant_id=? AND id=?",tenant,place).isEmpty())throw ApiError.missing();scope.requirePlace(actorId,tenant,place);yield new RuleTarget("PLACE",place,null);}
+            default -> {point=NotificationPolicy.id(point);var rows=jdbc.queryForList("SELECT place_id FROM installation_points WHERE tenant_id=? AND id=?",tenant,point);if(rows.isEmpty())throw ApiError.missing();String pointPlace=(String)rows.getFirst().get("place_id");if(place!=null){place=NotificationPolicy.id(place);if(!place.equals(pointPlace))throw ApiError.bad("安装点不属于所选位置");}scope.requirePlace(actorId,tenant,pointPlace);yield new RuleTarget("POINT",pointPlace,point);}
+        };
+    }
+    /** Device anomalies are local-only after 010-8; historical fault rules remain readable but immutable. */
+    public static String fireScope(NotificationInputs.Rule in,Map<String,Object> current){
+        if(current!=null&&"FAULT".equals(current.get("event_scope")))throw ApiError.bad("历史故障规则仅保留留档，不能修改");
+        String requested=in.eventScope()==null?"FIRE":in.eventScope();
+        if(!"FIRE".equals(requested))throw ApiError.bad("设备异常仅平台展示和留档，禁止新增或修改故障外部通知");
+        return "FIRE";
+    }
     private void begin(AuthService.Identity actor,String tenant,String key,String reason,List<String> rights){auth.lockRequest(actor,tenant,rights);if(tenant!=null)tenants.lockEnabledRevision(tenant);idem.validateKey(key);NotificationPolicy.text(reason,Limits.NOTIFICATION_REASON_MAX);}
     @Transactional public Map<String,Object> contact(AuthService.Identity actor,String tenant,String id,String key,NotificationInputs.Contact in,String request){
         begin(actor,tenant,key,in.reason(),NotificationPolicy.CONFIG_RIGHTS);phones.requireReady();
@@ -59,15 +83,19 @@ public class NotificationConfigCommands {
     }
     @Transactional public Map<String,Object> rule(AuthService.Identity actor,String tenant,String id,String key,NotificationInputs.Rule in,String request){
         begin(actor,tenant,key,in.reason(),NotificationPolicy.CONFIG_RIGHTS);
-        String name=NotificationPolicy.text(in.name(),Limits.NOTIFICATION_NAME_MAX);boolean enabled=NotificationPolicy.flag(in.enabled());String eventScope=NotificationPolicy.choice(in.eventScope()==null?"FIRE":in.eventScope(),List.of("FIRE","FAULT"));receivers(in);
-        String hash=idem.fingerprint(Arrays.asList(tenant,id,name,enabled,eventScope,in.smsEscalationIntervalMinutes(),in.voiceEscalationIntervalMinutes(),in.wechatEscalationIntervalMinutes(),in.receivers(),in.expectedRevision(),in.reason()));String op=id==null?"notification-rule-create":"notification-rule-edit";var replay=idem.replay(actor.user().id(),op,key,hash,Reference.class);if(replay!=null)return reads.rule(tenant,replay.id());
-        if(id!=null){var current=reads.row("notification_rules",tenant,id,true);if(current.get("legacy_mode")!=null)throw ApiError.missing();NotificationPolicy.revision(in.expectedRevision(),revision(current));}else if(in.expectedRevision()!=null)throw ApiError.bad("创建不接受expected_revision");
-        lockContacts(tenant,in.receivers());String target=id==null?UUID.randomUUID().toString():id;
+        String name=NotificationPolicy.text(in.name(),Limits.NOTIFICATION_NAME_MAX);boolean enabled=NotificationPolicy.flag(in.enabled());receivers(in);
+        Map<String,Object> current=id==null?null:reads.row("notification_rules",tenant,id,true);
+        if(current!=null&&current.get("legacy_mode")!=null)throw ApiError.missing();
+        String requestedScope=in.eventScope()==null?"FIRE":in.eventScope();
+        RuleTarget target=ruleTarget(jdbc,scope,actor.user().id(),tenant,in,current);
+        String hash=idem.fingerprint(Arrays.asList(tenant,id,name,enabled,requestedScope,target.scopeType(),target.placeId(),target.pointId(),in.smsEscalationIntervalMinutes(),in.voiceEscalationIntervalMinutes(),in.wechatEscalationIntervalMinutes(),in.receivers(),in.expectedRevision(),in.reason()));String op=id==null?"notification-rule-create":"notification-rule-edit";var replay=idem.replay(actor.user().id(),op,key,hash,Reference.class);if(replay!=null)return reads.rule(tenant,replay.id());
+        String eventScope=fireScope(in,current);if(id!=null)NotificationPolicy.revision(in.expectedRevision(),revision(current));else if(in.expectedRevision()!=null)throw ApiError.bad("创建不接受expected_revision");
+        lockContacts(tenant,in.receivers());String ruleId=id==null?UUID.randomUUID().toString():id;
         boolean hasWechat=in.receivers().stream().anyMatch(r->"WECHAT".equals(r.channel()));
         Long smsSeconds=in.smsEscalationIntervalMinutes()==null?0L:Math.multiplyExact(in.smsEscalationIntervalMinutes(),60L),voiceSeconds=in.voiceEscalationIntervalMinutes()==null?0L:Math.multiplyExact(in.voiceEscalationIntervalMinutes(),60L);
         Long wechatSeconds=!hasWechat?null:in.wechatEscalationIntervalMinutes()==null?0L:Math.multiplyExact(in.wechatEscalationIntervalMinutes(),60L);
-        if(id==null)jdbc.update("INSERT INTO notification_rules(id,tenant_id,name,enabled,event_scope,escalation_interval_seconds,sms_escalation_interval_seconds,voice_escalation_interval_seconds,wechat_escalation_interval_seconds,created_at) VALUES (?,?,?,?,?,NULL,?,?,?,?)",target,tenant,name,enabled,eventScope,smsSeconds,voiceSeconds,wechatSeconds,time.now());else{jdbc.update("UPDATE notification_rules SET name=?,enabled=?,event_scope=?,escalation_interval_seconds=NULL,sms_escalation_interval_seconds=?,voice_escalation_interval_seconds=?,wechat_escalation_interval_seconds=?,revision=revision+1 WHERE id=? AND tenant_id=? AND legacy_mode IS NULL",name,enabled,eventScope,smsSeconds,voiceSeconds,wechatSeconds,id,tenant);jdbc.update("DELETE FROM notification_rule_receivers WHERE rule_id=? AND tenant_id=?",id,tenant);}
-        for(var r:in.receivers())jdbc.update("INSERT INTO notification_rule_receivers(tenant_id,rule_id,contact_id,level,channel) VALUES (?,?,?,?,?)",tenant,target,r.contactId(),r.level(),r.channel());
-        idem.save(actor.user().id(),op,key,hash,new Reference(target));audit.record(actor.user().id(),tenant,"NOTIFICATION_RULE_WRITE",target,"SUCCESS",request);return reads.rule(tenant,target);
+        if(id==null)jdbc.update("INSERT INTO notification_rules(id,tenant_id,name,enabled,event_scope,scope_type,place_id,point_id,escalation_interval_seconds,sms_escalation_interval_seconds,voice_escalation_interval_seconds,wechat_escalation_interval_seconds,created_at) VALUES (?,?,?,?,?,?,?,?,NULL,?,?,?,?)",ruleId,tenant,name,enabled,eventScope,target.scopeType(),target.placeId(),target.pointId(),smsSeconds,voiceSeconds,wechatSeconds,time.now());else{jdbc.update("UPDATE notification_rules SET name=?,enabled=?,event_scope=?,scope_type=?,place_id=?,point_id=?,escalation_interval_seconds=NULL,sms_escalation_interval_seconds=?,voice_escalation_interval_seconds=?,wechat_escalation_interval_seconds=?,revision=revision+1 WHERE id=? AND tenant_id=? AND legacy_mode IS NULL",name,enabled,eventScope,target.scopeType(),target.placeId(),target.pointId(),smsSeconds,voiceSeconds,wechatSeconds,id,tenant);jdbc.update("DELETE FROM notification_rule_receivers WHERE rule_id=? AND tenant_id=?",ruleId,tenant);}
+        for(var r:in.receivers())jdbc.update("INSERT INTO notification_rule_receivers(tenant_id,rule_id,contact_id,level,channel) VALUES (?,?,?,?,?)",tenant,ruleId,r.contactId(),r.level(),r.channel());
+        idem.save(actor.user().id(),op,key,hash,new Reference(ruleId));audit.record(actor.user().id(),tenant,"NOTIFICATION_RULE_WRITE",ruleId,"SUCCESS",request);return reads.rule(tenant,ruleId);
     }
 }

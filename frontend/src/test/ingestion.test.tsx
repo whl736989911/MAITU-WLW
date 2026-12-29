@@ -17,7 +17,7 @@ const token = 'ONE_TIME_SYNTHETIC_CREDENTIAL_NOT_PRODUCTION'
 const source: IngestSource = { id: 'source-one', tenant_id: 'tenant-a', name: '通用测试来源', protocol: 'GENERIC_HTTP_JSON_V1', enabled: true, revision: 4, created_at: '2026-10-23T00:00:00Z', last_received_at: null, message_count: 2, duplicate_count: 0 }
 const device: Device = { id: 'device-one', tenant_id: 'tenant-a', name: '匹配真实设备', device_eui: 'eui:unchanged', address: '单位A', model: 'model', connectivity: 'UNACTIVATED', physical_state: 'UNKNOWN', battery_percent: null, last_message_at: null, product_id: 'product-one', product_version_id: 'captured-version', version_number: 1, revision: 0, integration_state: 'PENDING_INTEGRATION', battery_policy: { parameter_key: 'battery_low_threshold_percent', metric_key: 'battery_percent', unit: '%', status: 'NOT_CONFIGURED', comparator: null, threshold: null, source_scope: 'NONE', source_id: null, source_revision: 0, evaluated_at: '2026-10-23T00:00:00Z' } }
 const binding: SourceBinding = { id: 'binding-one', source_id: source.id, device_id: device.id, vendor_device_id: 'opaque/vendor:device', is_active: true, created_at: '2026-10-23T00:00:00Z', ended_at: null }
-const message: RawMessage = { id: 'raw-one', tenant_id: 'tenant-a', source_id: source.id, source_name: source.name, source_message_id: 'stable-message-1', vendor_device_id: binding.vendor_device_id, device_id: device.id, device_name: device.name, binding_id: binding.id, product_version_id: 'captured-version', received_at: '2026-10-23T00:00:00Z', reported_at: 'invalid-device-time', occurred_at: null, occurred_at_raw: 'invalid-device-time', payload_bytes: 53, payload_sha256: 'stored-sha-only', binding_state: 'BOUND', duplicate_count: 1, revision: 3, latest_preview_id: 'preview-old', parse_status: 'PREVIEWED', business_status: 'NOT_APPLIED', application_state: 'REJECTED', applied_at: null, apply_error: 'SOURCE_TIME_INVALID', capture_origin: 'AUTHENTICATED_SOURCE' }
+const message: RawMessage = { id: 'raw-one', tenant_id: 'tenant-a', source_id: source.id, source_name: source.name, source_message_id: 'stable-message-1', vendor_device_id: binding.vendor_device_id, device_id: device.id, device_name: device.name, binding_id: binding.id, product_version_id: 'captured-version', received_at: '2026-10-23T00:00:00Z', reported_at: 'invalid-device-time', occurred_at: null, occurred_at_raw: 'invalid-device-time', payload_retained: true, payload_bytes: 53, payload_sha256: 'stored-sha-only', binding_state: 'BOUND', duplicate_count: 1, revision: 3, latest_preview_id: 'preview-old', parse_status: 'PREVIEWED', business_status: 'NOT_APPLIED', application_state: 'REJECTED', applied_at: null, apply_error: 'SOURCE_TIME_INVALID', capture_origin: 'AUTHENTICATED_SOURCE' }
 const preview: IngestPreview = { id: 'preview-old', raw_message_id: message.id, product_version_id: 'captured-version', event_type: 'UNKNOWN', battery_percent: null, readings: [], diagnostics: ['未映射事件，不归正常'], reported_at: null, time_quality: 'INVALID', raw_event: 'unmapped-value', created_at: '2026-10-23T00:01:00Z', actor_id: 'actor-one', reason: '历史人工诊断', business_status: 'NOT_APPLIED' }
 const rawPayload = '  { "event" : "unmapped-value", "n":9007199254740993 }\n'
 const page = (items: unknown[]) => ({ items, total: items.length, page: 1, size: 20 })
@@ -44,6 +44,36 @@ async function openMessage(user: ReturnType<typeof userEvent.setup>) { await use
 beforeEach(() => { vi.restoreAllMocks(); useSession.getState().clear(); localStorage.clear(); sessionStorage.clear() })
 
 describe('P4aAPI、独立原文与精确数据', () => {
+  it('清理后仍可追踪消息身份，不再提供原文、预览或重解析操作', async () => {
+    login(['messages:read', 'messages:raw', 'messages:preview', 'messages:reparse'])
+    const removed = { ...message, payload_retained: false, application_state: 'APPLIED', apply_error: null, latest_preview_id: null, parse_status: 'NOT_PREVIEWED' }
+    vi.stubGlobal('fetch', async (url: string) => url.includes('/messages?') ? response(page([removed]))
+      : url.endsWith(`/${message.id}`) ? response({ message: removed, previews: [] }) : basicFetch(url))
+    render(scoped('messages', <MessagesPage/>))
+    await openMessage(userEvent.setup())
+    expect(screen.getByText(message.id)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /查看独立原文|创建无副作用预览|重解析/ })).not.toBeInTheDocument()
+  })
+  it('切换单位后仍按已打开消息的实际单位只读查询尝试，不把任务结果当作报文应用结果', async () => {
+    login(['messages:read', 'tasks:read'])
+    const fetcher = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/tasks')) return response([{ id: 'old', kind: 'SIMULATED_MESSAGE_APPLY', status: 'SUCCEEDED', created_at: message.received_at,
+        attempts: [{ attempt_no: 1, started_at: message.received_at, outcome: 'RETRY', error_code: 'TRACE_FAILURE' }] }])
+      if (url.includes('tenant-b')) return response(page([]))
+      return basicFetch(url, init)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const user = userEvent.setup()
+    render(scoped('messages', <MessagesPage/>))
+    await openMessage(user)
+    act(() => useSession.getState().setScope(['tenant-b'], [], true))
+    await user.click(screen.getByText('关联任务与历次尝试'))
+    expect(await screen.findByText(/TRACE_FAILURE/)).toBeInTheDocument()
+    expect(screen.getAllByText(/SOURCE_TIME_INVALID/).length).toBeGreaterThan(0)
+    const call = fetcher.mock.calls.find(([url]) => url === `/api/management/messages/${message.id}/tasks`)
+    expect(new Headers(call?.[1]?.headers).get('X-Tenant-Id')).toBe('tenant-a')
+    expect(fetcher.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true)
+  })
   it('来源管理请求保留管理Bearer且接入凭据不参与管理API认证', async () => {
     login(); const fetcher = vi.fn().mockImplementation((url: string, init?: RequestInit) => url.endsWith('/rotate-token') ? response({ source, one_time_token: token, credential_recovery_required: false }) : basicFetch(url, init)); vi.stubGlobal('fetch', fetcher)
     await api.sources(1, '%literal_'); await api.messages(1, 'opaque%_', source.id); const credential = await api.rotateSourceToken(source.id, 4, 'rotation-key', undefined, 'tenant-a')

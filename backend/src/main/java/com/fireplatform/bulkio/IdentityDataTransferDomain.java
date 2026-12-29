@@ -17,7 +17,6 @@ public class IdentityDataTransferDomain implements DataTransferDomain {
     private static final List<String> USER_COLUMNS = List.of("id","username","name","enabled","permissions","permission_effect","expected_revision","reason","department_id","phone","contact_email","long_term","valid_until","metadata_revision","roles","role_effect","scope_tenant","scope_mode","device_ids","place_ids","scope_effect","scope_revision","scope_records");
     private static final List<String> PLATFORM_COLUMNS = List.of("id","username","name","enabled","permissions","permission_effect","expected_revision","reason","roles","role_effect","tenant_grants","grant_effect","scope_tenant","scope_mode","device_ids","place_ids","scope_effect","scope_revision","scope_records");
     private static final List<String> ROLE_COLUMNS = List.of("id","code","name","user_type","enabled","permissions","expected_revision","reason");
-    private static final Set<String> CUSTOMER_AUDIENCES = Set.of("customer","management");
     private static final Set<String> MANAGEMENT = Set.of("management");
     private static final Set<String> SCOPE_MODES = Set.of("ALL_TENANT","DEVICE_SET","PLACE_SUBTREE");
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -40,7 +39,7 @@ public class IdentityDataTransferDomain implements DataTransferDomain {
     }
 
     @Override public List<Kind> kinds() { return List.of(
-        new Kind("USERS",USER_COLUMNS,"users:read","users:write",true,true,true,CUSTOMER_AUDIENCES,"MASTER_DATA"),
+        new Kind("USERS",USER_COLUMNS,"users:read","users:write",true,true,true,MANAGEMENT,"MASTER_DATA"),
         new Kind("PLATFORM_USERS",PLATFORM_COLUMNS,"platform-users:read","platform-users:write",true,true,false,MANAGEMENT,"MASTER_DATA"),
         new Kind("ROLES",ROLE_COLUMNS,"roles:read","roles:write",true,true,false,MANAGEMENT,"MASTER_DATA")); }
 
@@ -84,7 +83,10 @@ public class IdentityDataTransferDomain implements DataTransferDomain {
             validateList(parse(c.get("tenant_grants")),Limits.MAX_DELEGATED_GRANTS,64,"tenant_grants");
         }
         if(relationSupplied(c,"roles","role_effect")) {
-            if(present(c,"roles"))validateList(parse(c.get("roles")),Limits.MAX_ROLE_ASSIGNMENTS,64,"roles");
+            if(present(c,"roles")) {
+                validateList(parse(c.get("roles")),1,64,"roles");
+                if(present(c,"permissions"))throw ApiError.bad("不能同时导入直接权限和角色");
+            }
             effect(c,"role_effect",true);
         }
         if(present(c,"scope_effect")) {
@@ -216,6 +218,11 @@ public class IdentityDataTransferDomain implements DataTransferDomain {
     private void applyRoles(Map<String,String> c,AuthService.Identity actor,String type,String tenant,String id,String key,String reason) {
         if(!relationSupplied(c,"roles","role_effect"))return;
         var current=access.readAccess(type,tenant,id); var selected=relation(parse(c.get("roles")),current.roles().stream().map(AccessModels.Role::id).toList(),c.get("role_effect"));
+        // A blank exported role describes an empty relation, not a request to clear direct rights.
+        if(selected.isEmpty() && current.roles().isEmpty() && !current.directPermissions().isEmpty()) {
+            if(present(c,"permissions"))return;
+            throw ApiError.bad("账号未分配角色，不能通过空角色清除直接权限");
+        }
         boolean updatesBase=present(c,"name")||present(c,"enabled")||present(c,"permissions")||(type.equals("PLATFORM")&&present(c,"tenant_grants"));
         long revision=updatesBase?load(id,type,tenant).revision():number(c,"expected_revision");
         access.assignRoles(actor,type,tenant,id,subkey(key,"roles"),new AccessInputs.AssignRoles(selected,revision,reason),key);

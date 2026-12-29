@@ -31,7 +31,8 @@ public class LegacyMirrorIntakeService {
     public record Stats(long received, long processed, long deadLetter, long ignored, long total, OffsetDateTime lastReceivedAt,
                         long receivedLastMinute, long processedLastMinute, long deadLastMinute, long authFailuresLastMinute) { }
     record Stored(String id, String ingress, String originalUri, String platform, String messageType,
-                          String body, Map<String, String> headers, String sha256, OffsetDateTime receivedAt, int attempts) { }
+                          String body, Map<String, String> headers, String sha256, OffsetDateTime receivedAt,
+                          OffsetDateTime lastAttemptAt, int attempts) { }
     private static final Logger log = LoggerFactory.getLogger(LegacyMirrorIntakeService.class);
     private final ObjectMapper mapper;
     private final LegacyIngestService ingest;
@@ -64,16 +65,16 @@ public class LegacyMirrorIntakeService {
             ensureDirs();
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             String sha = sha256(bytes);
-            if (exists(sha)) return new Accepted(sha, true);
-            Stored stored = new Stored(sha, ingress, truncate(originalUri, 500), platform, messageType, body,
-                    safeHeaders(headers), sha, OffsetDateTime.now(ZoneOffset.UTC), 0);
-            Path temp = queue.resolve("." + UUID.randomUUID() + ".tmp");
+            String receiptId = UUID.randomUUID().toString();
+            Stored stored = new Stored(receiptId, ingress, truncate(originalUri, 500), platform, messageType, body,
+                    safeHeaders(headers), sha, OffsetDateTime.now(ZoneOffset.UTC), null, 0);
+            Path temp = queue.resolve("." + receiptId + ".tmp");
             Files.writeString(temp, mapper.writeValueAsString(stored), StandardCharsets.UTF_8);
-            Files.move(temp, queue.resolve(sha + ".json"), StandardCopyOption.ATOMIC_MOVE);
+            Files.move(temp, queue.resolve(receiptId + ".json"), StandardCopyOption.ATOMIC_MOVE);
             bump(receivedBuckets);
             if (platform != null) lastSeen.put(platform, System.currentTimeMillis());
-            immediate.offer(sha); scheduleImmediate();
-            return new Accepted(sha, false);
+            immediate.offer(receiptId); scheduleImmediate();
+            return new Accepted(receiptId, false);
         } catch (Exception e) {
             throw new IllegalStateException("镜像 raw 落盘失败", e);
         }
@@ -162,9 +163,11 @@ public class LegacyMirrorIntakeService {
         try {
             Files.move(candidate, active, StandardCopyOption.ATOMIC_MOVE);
             Stored stored = mapper.readValue(Files.readString(active, StandardCharsets.UTF_8), Stored.class);
-            ingest.ingest(stored.ingress(), stored.platform(), stored.messageType(), stored.body());
+            ingest.ingest(stored.ingress(), stored.platform(), stored.messageType(), stored.body(),
+                    stored.receivedAt(), stored.id());
             bump(processedBuckets);
-            Files.move(active, done.resolve(stored.sha256() + ".json"), StandardCopyOption.REPLACE_EXISTING);
+            String storedId = stored.id() == null || stored.id().isBlank() ? stored.sha256() : stored.id();
+            Files.move(active, done.resolve(storedId + ".json"), StandardCopyOption.REPLACE_EXISTING);
         } catch (NoSuchFileException alreadyClaimed) {
             // A scheduled/manual drain may already have consumed this durable candidate.
         } catch (ApiError error) {
@@ -182,10 +185,12 @@ public class LegacyMirrorIntakeService {
             int attempts = stored.attempts() + 1;
             if (attempts >= 3) { moveDead(active, error); return; }
             Stored next = new Stored(stored.id(), stored.ingress(), stored.originalUri(), stored.platform(),
-                    stored.messageType(), stored.body(), stored.headers(), stored.sha256(), stored.receivedAt(), attempts);
+                    stored.messageType(), stored.body(), stored.headers(), stored.sha256(), stored.receivedAt(),
+                    OffsetDateTime.now(ZoneOffset.UTC), attempts);
             Files.writeString(active, mapper.writeValueAsString(next), StandardCharsets.UTF_8);
-            Files.move(active, queue.resolve(stored.sha256() + ".json"), StandardCopyOption.REPLACE_EXISTING);
-            log.warn("legacy mirror retry id={} attempts={} error={}", stored.id(), attempts, error);
+            String storedId = stored.id() == null || stored.id().isBlank() ? stored.sha256() : stored.id();
+            Files.move(active, queue.resolve(storedId + ".json"), StandardCopyOption.REPLACE_EXISTING);
+            log.warn("legacy mirror retry id={} attempts={} lastAttemptAt={} error={}", stored.id(), attempts, next.lastAttemptAt(), error);
         } catch (Exception e) { moveDead(active, "retry failed: " + e.getMessage()); }
     }
 
@@ -225,11 +230,6 @@ public class LegacyMirrorIntakeService {
         try {
             Files.createDirectories(queue); Files.createDirectories(done); Files.createDirectories(dead); Files.createDirectories(ignored);
         } catch (Exception e) { throw new IllegalStateException("无法创建镜像 spool 目录", e); }
-    }
-
-    private boolean exists(String sha) {
-        return Files.exists(queue.resolve(sha + ".json")) || Files.exists(queue.resolve(sha + ".processing"))
-                || Files.exists(done.resolve(sha + ".json")) || Files.exists(dead.resolve(sha + ".json"));
     }
 
     private long count(Path dir, String suffix) {

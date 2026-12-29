@@ -7,8 +7,10 @@ import java.util.Map;
 /** Central policy: only the explicitly listed business settings are user-editable. */
 public final class Limits {
     private Limits() { }
-    public static final int MIN_PASSWORD_LENGTH = 12;
+    public static final int MIN_PASSWORD_LENGTH = 6;
     public static final int MAX_PASSWORD_LENGTH = 128;
+    public static final String PASSWORD_REQUIREMENTS = "密码须为 " + MIN_PASSWORD_LENGTH + "–" + MAX_PASSWORD_LENGTH
+        + " 个字符，数字、字母、符号至少使用两类（空格不计为符号）";
     public static final int MAX_PAGE_SIZE = 100;
     public static final int MAX_PAGE = 1_000_000;
     public static final int MAX_KEYWORD_LENGTH = 100;
@@ -29,9 +31,10 @@ public final class Limits {
     public static final Duration SESSION_TTL = Duration.ofHours(8);
     public static final List<String> CUSTOMER_PERMISSIONS = List.of("summary:read", "device:read", "alarm:read", "alarm:review", "inbox:read", "inbox:handle", "notification-recharge:read", "notification-recharge:write");
     public static final List<String> PLATFORM_PERMISSIONS = List.of(
-        "summary:read","device:read","alarm:read","alarm:review","tenants:read","settings:read","settings:write",
+        "summary:read","device:read","alarm:read","alarm:review","alarm:correct","alarm:batch-review","tenants:read","settings:read","settings:write",
         "units:read","units:write","users:read","users:write","users:reset-password","platform-users:read","platform-users:write","platform-users:reset-password",
         "products:read","products:write","products:publish","device:write","device:migrate","faults:handle","sources:read","sources:write","sources:bind","sources:credentials","integrations:read","integrations:write",
+        "installation:lock","installation:unlock","installation:maintenance","installation:archive",
         "messages:read","messages:raw","messages:preview","messages:apply","messages:reparse","suppressions:read","suppressions:write","profiles:read","profiles:write",
         "imports:read","imports:write","exports:read","exports:write","inbox:read","inbox:handle","inbox:publish","retention:read","retention:write","tasks:read","parameters:read","parameters:write","alarm:history",
         "notification-config:read","notification-config:write","notification-resources:read","notification-resources:write","notifications:read","notification-recharge:read","notification-recharge:write",
@@ -41,7 +44,7 @@ public final class Limits {
         "device-services:read","device-services:query","device-services:execute","device-services:engineering",
         "device-registrations:read-global","device-registrations:write-global",
         "device-registrations:write",
-        "platform-ops:read",
+        "platform-ops:read","tool-access:write",
         "applications:read","applications:write","applications:forward-raw",
         "topology:read","topology:write","video:read","video:write","video:play","controller:read","controller:write",
         "rules:read","rules:write","rules:publish",
@@ -55,7 +58,23 @@ public final class Limits {
             "设备及报警列表未指定size时的默认条数。单次请求硬上限由服务端策略控制。")
     );
     public static boolean validPassword(String password) {
-        return password != null && password.length() >= MIN_PASSWORD_LENGTH && password.length() <= MAX_PASSWORD_LENGTH
-            && !password.isBlank();
+        if (password == null || password.length() > MAX_PASSWORD_LENGTH
+            || password.codePointCount(0, password.length()) < MIN_PASSWORD_LENGTH) return false;
+        boolean letter = false, digit = false, symbol = false;
+        for (int offset = 0; offset < password.length();) {
+            int character = password.codePointAt(offset);
+            offset += Character.charCount(character);
+            if (Character.isLetter(character)) letter = true;
+            else if (Character.isDigit(character)) digit = true;
+            else if (switch (Character.getType(character)) {
+                case Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION, Character.START_PUNCTUATION,
+                    Character.END_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION, Character.FINAL_QUOTE_PUNCTUATION,
+                    Character.OTHER_PUNCTUATION, Character.MATH_SYMBOL, Character.CURRENCY_SYMBOL,
+                    Character.MODIFIER_SYMBOL, Character.OTHER_SYMBOL -> true;
+                default -> false;
+            }) symbol = true;
+            if (letter && digit || letter && symbol || digit && symbol) return true;
+        }
+        return false;
     }
 }

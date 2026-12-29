@@ -1,7 +1,7 @@
 import { jsonArrayItems, jsonFieldText } from './json-document'
 import type { CredentialResult, IngestPreview, IngestSource, MessageApplyResult, MessageDetail, Paginated, ProductReading, RawMessage } from './types'
 const sourceKeys = ['id', 'tenant_id', 'name', 'protocol', 'is_simulated', 'enabled', 'revision', 'created_at', 'last_received_at', 'message_count', 'duplicate_count'] as const
-const messageKeys = ['id', 'tenant_id', 'source_id', 'source_name', 'source_message_id', 'vendor_device_id', 'device_id', 'device_name', 'binding_id', 'product_version_id', 'received_at', 'reported_at', 'occurred_at', 'occurred_at_raw', 'payload_bytes', 'payload_sha256', 'binding_state', 'duplicate_count', 'revision', 'latest_preview_id', 'parse_status', 'business_status', 'application_state', 'applied_at', 'apply_error', 'capture_origin'] as const
+const messageKeys = ['id', 'tenant_id', 'source_id', 'source_name', 'source_message_id', 'vendor_device_id', 'device_id', 'device_name', 'binding_id', 'product_version_id', 'received_at', 'reported_at', 'occurred_at', 'occurred_at_raw', 'payload_retained', 'payload_bytes', 'payload_sha256', 'binding_state', 'duplicate_count', 'revision', 'latest_preview_id', 'parse_status', 'business_status', 'application_state', 'applied_at', 'apply_error', 'capture_origin'] as const
 const applyKeys = ['raw_message_id', 'application_state', 'event_type', 'alarm_id', 'physical_state', 'battery_percent', 'sequence', 'occurred_at', 'outbox_event_type'] as const
 const previewKeys = ['id', 'raw_message_id', 'product_version_id', 'event_type', 'battery_percent', 'diagnostics', 'reported_at', 'time_quality', 'created_at', 'actor_id', 'reason', 'business_status'] as const
 function pick<T>(value: Record<string, unknown>, keys: readonly string[]): T { return Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]])) as T }
@@ -31,6 +31,7 @@ export const messageMetadata = (value: Record<string, unknown>) => {
   const message = pick<RawMessage>(value, messageKeys)
   if (!['NOT_APPLIED', 'APPLIED', 'STALE', 'REJECTED'].includes(message.application_state) ||
       !['AUTHENTICATED_SOURCE', 'LEGACY_UNVERIFIED'].includes(message.capture_origin) ||
+      typeof message.payload_retained !== 'boolean' ||
       !(message.applied_at === null || typeof message.applied_at === 'string') ||
       !(message.apply_error === null || typeof message.apply_error === 'string') ||
       !(message.occurred_at === null || typeof message.occurred_at === 'string') ||

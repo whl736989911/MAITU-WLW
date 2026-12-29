@@ -10,10 +10,16 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Empty, ErrorNotice, Loading, PageHeading, RefreshButton } from '@/components/common'
 import { PageHelp } from '@/components/page-tools'
+import { MaintenanceOptionsConfig } from '@/components/maintenance-options-config'
 const labels: Record<string, string> = { offline_threshold_minutes: '设备离线判定阈值', default_page_size: '默认列表条数' }
 export function SettingsPage() {
   const settings = useResource('settings', signal => api.settings(signal))
-  return <><PageHeading eyebrow="SETTINGS · 管理设置" title="系统设置" description="维护平台全局基础值；单位和设备覆盖在设备策略中管理。"><RefreshButton onClick={settings.refresh}/><PageHelp title="全局设置的生效范围"><p>离线策略按设备、单位、全局依次继承；全局变化只影响没有更高层覆盖的设备，下次读取列表或概览生效。未上报设备仍是未激活，不改变物理事实。</p><p>默认列表条数仅支持全局设置。此旧接口按当前会话权限、版本号和审计流程保存，不提供独立幂等回执；单位或设备离线规则请使用参数覆盖。</p><p>保存不会启用离线扫描、发送通知或下发设备参数；开发值不表示已批准的生产阈值。</p></PageHelp></PageHeading>{settings.loading ? <Loading/> : settings.error != null ? <ErrorNotice error={settings.error} retry={settings.refresh}/> : settings.data?.items.length ? <div className="settings-grid">{settings.data.items.map(setting => <SettingEditor key={`${setting.key}:${setting.revision}`} setting={setting} refresh={settings.refresh}/>)}</div> : <Empty title="服务端暂无可配置项"/>}</>
+  const canConfigureOptions = useSession(s => s.permissions.includes('settings:read') || s.permissions.includes('settings:write'))
+  return <>
+    <PageHeading eyebrow="SETTINGS · 管理设置" title="系统设置" description="维护平台全局基础值；已有覆盖与生效范围请在参数覆盖中核对。"><RefreshButton onClick={settings.refresh}/><PageHelp title="全局设置的生效范围"><p>离线策略按设备、单位、全局依次继承；全局变化只影响没有更高层覆盖的设备，下次读取列表或概览生效。未上报设备仍是未激活，不改变物理事实。</p><p>默认列表条数仅支持全局设置。此旧接口按当前会话权限、版本号和审计流程保存，不提供独立幂等回执；单位或设备离线规则请使用参数覆盖。</p><p>保存不会启用离线扫描、发送通知或下发设备参数；开发值不表示已批准的生产阈值。</p></PageHelp></PageHeading>
+    {settings.loading ? <Loading/> : settings.error != null ? <ErrorNotice error={settings.error} retry={settings.refresh}/> : settings.data?.items.length ? <div className="settings-grid">{settings.data.items.map(setting => <SettingEditor key={`${setting.key}:${setting.revision}`} setting={setting} refresh={settings.refresh}/>)}</div> : <Empty title="服务端暂无可配置项"/>}
+    {canConfigureOptions && <MaintenanceOptionsConfig/>}
+  </>
 }
 function SettingEditor({ setting, refresh }: { setting: Setting; refresh: () => void }) {
   const canWrite = useSession(s => s.permissions.includes('settings:write'))

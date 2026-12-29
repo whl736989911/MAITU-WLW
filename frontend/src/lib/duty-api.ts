@@ -1,7 +1,6 @@
 import { request, scopeQuery, ApiError } from './api'
 import { useSession } from './store'
 import type { MeasurementValueType } from './product-schema'
-import { canonicalAlarmInstant } from './alarm-workbench'
 
 function telemetryValueType(value: unknown): MeasurementValueType | undefined {
   if (value === undefined) return undefined
@@ -25,15 +24,114 @@ const parsePage = <T>(value: unknown): DutyPage<T> => {
   return { items: row.items as T[], total: row.total as number, page: row.page as number, size: row.size as number }
 }
 export type FaultHandling = { tenant_id:string; event_id:string; handled:boolean; note:string; revision:number; updated_by:string; updated_at:string }
-export function getFaultHandlingHistory(id:string,tenantId:string,signal?:AbortSignal) {
-  const session=useSession.getState(),[tenants,places]=scopeArgs()
-  const path=scopeQuery(`/${session.audience}/duty/faults/${encodeURIComponent(id)}/handling-history`,tenants,places)
-  return request<FaultHandling[]>(path,{tenantScoped:true,tenantId,tenantOptional:session.audience==='management',signal,decode:text=>{const value=JSON.parse(text);if(!Array.isArray(value))throw new ApiError(200,'DUTY_RESPONSE_INVALID','故障处理记录格式无效');return value as FaultHandling[]}})
+export type AnomalyOrigin = 'REPORTED' | 'RULE'
+export type AnomalyTimeBasis = 'SOURCE_OBSERVED' | 'RECEIVED' | 'UNKNOWN'
+export type AnomalyTimeMode = 'EXISTS' | 'NEW'
+export type AnomalyEvent = {
+  id:string; tenant_id:string; device_id:string; device_name:string|null; device_address:string|null
+  place_id:string|null; point_id:string|null; location_kind:string|null; location_address:string|null
+  type_key:string; type_label:string; origin:AnomalyOrigin; source_kind:string
+  source_code:string|null; source_label:string|null
+  first_at:string|null; latest_at:string|null; first_time_basis:AnomalyTimeBasis; latest_time_basis:AnomalyTimeBasis
+  occurrence_count:number; recovered:boolean; recovered_at:string|null; recovery_basis:string|null
 }
-export function setFaultHandling(event:FaultEvent,body:{expected_revision:number;handled:boolean;note:string},key:string,signal?:AbortSignal) {
-  const session=useSession.getState()
-  if(!session.permissions.includes('faults:handle'))return Promise.reject(new ApiError(403,'FAULT_HANDLE_REQUIRED','当前账户无本地故障处置权限'))
-  return request<FaultHandling>(`/${session.audience}/duty/faults/${encodeURIComponent(event.id)}/handling`,{tenantScoped:true,tenantId:event.tenant_id,method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(body),signal,decode:text=>JSON.parse(text) as FaultHandling})
+export type AnomalyOccurrence = {
+  id:string; anomaly_id:string; source_event_id:string; source_kind:string
+  source_code:string|null; source_label:string|null; method:string|null
+  observed_at:string|null; received_at:string|null; recorded_at:string|null; time_basis:AnomalyTimeBasis; history_only:boolean
+  device_address:string|null; place_id:string|null; point_id:string|null; location_kind:string|null; location_address:string|null
+  source_fault_id:string|null; recovered:boolean; recovered_at:string|null; recovery_basis:string|null
+}
+export type AnomalyDetail = { anomaly: AnomalyEvent; occurrences: AnomalyOccurrence[] }
+export type CurrentAnomalyDevice = { tenant_id:string; device_id:string; device_name:string|null; device_address:string|null; place_id:string|null; anomalies:AnomalyEvent[] }
+export type LinkedAnomaly = { id:string; type_key:string; type_label:string; origin:AnomalyOrigin; first_at:string|null; latest_at:string|null; recovered:boolean; recovered_at:string|null }
+export type AnomalyQuery = { keyword?: string; from?: string; to?: string; mode?: AnomalyTimeMode; device_id?: string; type_key?: string; current_only?: boolean; point_id?: string }
+const NULLABLE_TEXT = (value: unknown) => value === null || typeof value === 'string'
+const nullableTime = (value: unknown) => value === null || typeof value === 'string' && Number.isFinite(Date.parse(value))
+const safeInteger = (value: unknown, minimum = 0) => typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum
+const BASIS: Record<string, true> = { SOURCE_OBSERVED: true, RECEIVED: true, UNKNOWN: true }
+const ORIGIN: Record<string, true> = { REPORTED: true, RULE: true }
+function validAnomalyEvent(value: unknown): value is AnomalyEvent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return typeof item.id === 'string' && !!item.id && typeof item.tenant_id === 'string' && typeof item.device_id === 'string'
+    && NULLABLE_TEXT(item.device_name) && NULLABLE_TEXT(item.device_address) && NULLABLE_TEXT(item.place_id) && NULLABLE_TEXT(item.point_id)
+    && NULLABLE_TEXT(item.location_kind) && NULLABLE_TEXT(item.location_address)
+    && typeof item.type_key === 'string' && typeof item.type_label === 'string' && ORIGIN[String(item.origin)] === true && typeof item.source_kind === 'string'
+    && NULLABLE_TEXT(item.source_code) && NULLABLE_TEXT(item.source_label)
+    && nullableTime(item.first_at) && nullableTime(item.latest_at)
+    && BASIS[String(item.first_time_basis)] === true && BASIS[String(item.latest_time_basis)] === true
+    && safeInteger(item.occurrence_count) && typeof item.recovered === 'boolean' && nullableTime(item.recovered_at) && NULLABLE_TEXT(item.recovery_basis)
+}
+function validOccurrence(value: unknown): value is AnomalyOccurrence {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return typeof item.id === 'string' && typeof item.anomaly_id === 'string' && typeof item.source_event_id === 'string'
+    && typeof item.source_kind === 'string' && NULLABLE_TEXT(item.source_code) && NULLABLE_TEXT(item.source_label) && NULLABLE_TEXT(item.method)
+    && nullableTime(item.observed_at) && nullableTime(item.received_at) && nullableTime(item.recorded_at)
+    && BASIS[String(item.time_basis)] === true && typeof item.history_only === 'boolean'
+    && NULLABLE_TEXT(item.device_address) && NULLABLE_TEXT(item.place_id) && NULLABLE_TEXT(item.point_id)
+    && NULLABLE_TEXT(item.location_kind) && NULLABLE_TEXT(item.location_address) && NULLABLE_TEXT(item.source_fault_id)
+    && typeof item.recovered === 'boolean' && nullableTime(item.recovered_at) && NULLABLE_TEXT(item.recovery_basis)
+}
+function anomalyPage(text: string): DutyPage<AnomalyEvent> {
+  const result = parsePage<AnomalyEvent>(JSON.parse(text))
+  if (result.items.some(item => !validAnomalyEvent(item)) || result.items.length > result.size || result.items.length > result.total
+    || new Set(result.items.map(item => item.id)).size !== result.items.length) throw new ApiError(200, 'DUTY_RESPONSE_INVALID', '异常查询响应格式未确认')
+  return result
+}
+function currentDevicePage(text: string): DutyPage<CurrentAnomalyDevice> {
+  const result = parsePage<CurrentAnomalyDevice>(JSON.parse(text))
+  if (result.items.some(item => !item || typeof item !== 'object' || typeof item.tenant_id !== 'string' || typeof item.device_id !== 'string'
+    || !NULLABLE_TEXT(item.device_name) || !NULLABLE_TEXT(item.device_address) || !NULLABLE_TEXT(item.place_id)
+    || !Array.isArray(item.anomalies) || item.anomalies.some(anomaly => !validAnomalyEvent(anomaly))
+    || item.anomalies.some(anomaly => anomaly.tenant_id !== item.tenant_id || anomaly.device_id !== item.device_id || anomaly.recovered))
+    || new Set(result.items.map(item => `${item.tenant_id}\u0000${item.device_id}`)).size !== result.items.length
+    || result.items.length > result.size || result.items.length > result.total)
+    throw new ApiError(200, 'DUTY_RESPONSE_INVALID', '当前异常响应格式未确认')
+  return result
+}
+export function queryAnomalies(page: number, filters: AnomalyQuery, signal?: AbortSignal, tenantId?: string) {
+  const session = useSession.getState(), [tenants, places] = scopeArgs(), query = new URLSearchParams({ page: String(page) })
+  for (const key of ['keyword','from','to','mode','device_id','type_key','point_id'] as const) {
+    const value = filters[key]; if (value) query.set(key, String(value))
+  }
+  if (filters.current_only) query.set('current_only', 'true')
+  const path = scopeQuery(`/${session.audience}/duty/anomalies?${query}`, tenants, places)
+  return request<DutyPage<AnomalyEvent>>(path, { tenantScoped: true, tenantId, tenantOptional: !tenantId && session.audience === 'management', signal, decode: anomalyPage })
+}
+export function queryCurrentAnomalyDevices(page: number, keyword: string, signal?: AbortSignal) {
+  const session = useSession.getState(), [tenants, places] = scopeArgs(), query = new URLSearchParams({ page: String(page) })
+  if (keyword) query.set('keyword', keyword)
+  const path = scopeQuery(`/${session.audience}/duty/anomalies/current-devices?${query}`, tenants, places)
+  return request<DutyPage<CurrentAnomalyDevice>>(path, { tenantScoped: true, tenantOptional: session.audience === 'management', signal, decode: currentDevicePage })
+}
+export function getAnomalyDetail(id: string, tenantId: string, signal?: AbortSignal) {
+  const session = useSession.getState(), [tenants, places] = scopeArgs()
+  const path = scopeQuery(`/${session.audience}/duty/anomalies/${encodeURIComponent(id)}`, tenants, places)
+  return request<AnomalyDetail>(path, { tenantScoped: true, tenantId, tenantOptional: session.audience === 'management', signal, decode: text => {
+    const value: unknown = JSON.parse(text)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ApiError(200, 'DUTY_RESPONSE_INVALID', '异常详情响应格式未确认')
+    const record = value as Record<string, unknown>
+    const anomaly = record.anomaly, occurrences = record.occurrences
+    if (!validAnomalyEvent(anomaly) || !Array.isArray(occurrences) || occurrences.some(item => !validOccurrence(item))
+      || occurrences.some(item => (item as AnomalyOccurrence).anomaly_id !== anomaly.id)
+      || new Set((occurrences as AnomalyOccurrence[]).map(item => item.id)).size !== occurrences.length)
+      throw new ApiError(200, 'DUTY_RESPONSE_INVALID', '异常详情响应格式未确认')
+    return { anomaly, occurrences: occurrences as AnomalyOccurrence[] }
+  } })
+}
+export function getAnomalyHandlingHistory(id: string, tenantId: string, signal?: AbortSignal) {
+  const session = useSession.getState(), [tenants, places] = scopeArgs()
+  const path = scopeQuery(`/${session.audience}/duty/anomalies/${encodeURIComponent(id)}/handling-history`, tenants, places)
+  return request<FaultHandling[]>(path, { tenantScoped: true, tenantId, tenantOptional: session.audience === 'management', signal, decode: text => {
+    const value: unknown = JSON.parse(text)
+    if (!Array.isArray(value) || value.some(item => !item || typeof item !== 'object'
+      || typeof (item as Record<string, unknown>).tenant_id !== 'string' || typeof (item as Record<string, unknown>).event_id !== 'string'
+      || typeof (item as Record<string, unknown>).handled !== 'boolean' || typeof (item as Record<string, unknown>).note !== 'string'
+      || !safeInteger((item as Record<string, unknown>).revision))) throw new ApiError(200, 'DUTY_RESPONSE_INVALID', '旧处置记录格式无效')
+    return value as FaultHandling[]
+  } })
 }
 function scopeArgs() { const session = useSession.getState(); return [session.scopeTenantIds, session.scopePlaceIds] as const }
 export function queryFaults(page: number, keyword: string, from: string, to: string, signal?: AbortSignal) {
@@ -146,55 +244,14 @@ export function queryDeviceTelemetryHistory(deviceId: string, tenantId: string, 
   })
 }
 export type TelemetryAnalytics = { from: string; to: string; timezone: 'UTC'; days: number; metric: string; untimed_sample_count: number; series: { unit: string | null; unit_status: 'DECLARED' | 'UNKNOWN'; source_version: string | null; value_type?: MeasurementValueType; points: { date: string; sample_count: number; average: string | null; minimum: string | null; maximum: string | null }[] }[] }
+export function queryDeviceTrend(deviceId: string, tenantId: string, metric: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ days: '7', device_id: deviceId, metric })
+  return request<TelemetryAnalytics>(`/management/duty/parameters/analytics?${query}`, {
+    tenantScoped: true, tenantId, signal, decode: parseTelemetryAnalytics,
+  })
+}
 export function queryTelemetryAnalytics(days: 7 | 30, metric: string, signal?: AbortSignal) {
   const session = useSession.getState(), [tenants, places] = scopeArgs(), query = new URLSearchParams({ days: String(days), metric })
   const path = scopeQuery(`/${session.audience}/duty/parameters/analytics?${query}`, tenants, places)
   return request<TelemetryAnalytics>(path, { tenantScoped: true, tenantOptional: session.audience === 'management', signal, decode: parseTelemetryAnalytics })
-}
-export type DeviceFaultSummary = { tenant_id:string; device_id:string; device_name:string|null; device_address:string|null; place_id:string|null; event_count:number; fault_types:{fault_code:string|null;fault_label:string;count:number}[]; latest_observed_at:string|null; latest_received_at:string|null }
-export function queryDeviceFaults(page:number,keyword:string,from:string,to:string,signal?:AbortSignal) {
-  const session=useSession.getState(),[tenants,places]=scopeArgs(),query=new URLSearchParams({page:String(page)})
-  if(keyword)query.set('keyword',keyword)
-  if(from)query.set('from',from)
-  if(to)query.set('to',to)
-  const path=scopeQuery(`/${session.audience}/duty/device-faults?${query}`,tenants,places)
-  return request<DutyPage<DeviceFaultSummary>>(path,{tenantScoped:true,tenantOptional:session.audience==='management',signal,decode:text=>parsePage<DeviceFaultSummary>(JSON.parse(text))})
-}
-export function queryDeviceFaultEvents(deviceId:string,page:number,signal?:AbortSignal) {
-  const session=useSession.getState(),[tenants,places]=scopeArgs(),query=new URLSearchParams({page:String(page)})
-  const path=scopeQuery(`/${session.audience}/duty/device-faults/${encodeURIComponent(deviceId)}/events?${query}`,tenants,places)
-  return request<DutyPage<FaultEvent>>(path,{tenantScoped:true,tenantOptional:session.audience==='management',signal,decode:text=>parsePage<FaultEvent>(JSON.parse(text))})
-}
-
-export type FaultHandlingFilter = '' | 'UNRECORDED' | 'UNHANDLED' | 'HANDLED'
-export function queryDeviceDetailFaultEvents(deviceId: string, tenantId: string, page: number, from: string, to: string, handlingState: FaultHandlingFilter, signal?: AbortSignal) {
-  const query = new URLSearchParams({ page: String(page) })
-  if (from) query.set('from', from)
-  if (to) query.set('to', to)
-  if (handlingState) query.set('handling_state', handlingState)
-  const lower = from ? canonicalAlarmInstant(from, false) : null, upper = to ? canonicalAlarmInstant(to, false) : null
-  return request<DutyPage<FaultEvent>>(`/${useSession.getState().audience}/duty/device-faults/${encodeURIComponent(deviceId)}/events?${query}`, {
-    tenantScoped: true, tenantId, signal,
-    decode: text => {
-      const result = parsePage<FaultEvent>(JSON.parse(text))
-      const time = (value: unknown) => value === null || typeof value === 'string' && Number.isFinite(Date.parse(value))
-      const nullableText = (value: unknown) => value === null || typeof value === 'string'
-      if (result.page !== page || result.page < 1 || result.size < 1 || result.total < 0 || result.items.length > result.size || result.items.length > result.total
-        || result.items.some(event => !event || event.device_id !== deviceId || event.tenant_id !== tenantId || event.kind !== 'FAULT'
-          || typeof event.id !== 'string' || !event.id
-          || typeof event.fault_label !== 'string' || !time(event.observed_at) || !time(event.received_at)
-          || (lower !== null || upper !== null) && (event.observed_at === null || lower !== null && canonicalAlarmInstant(event.observed_at, false) < lower || upper !== null && canonicalAlarmInstant(event.observed_at, false) >= upper)
-          || !time(event.source_recovered_at) || typeof event.created_at !== 'string' || !time(event.created_at)
-          || !nullableText(event.method) || !nullableText(event.fault_code) || !nullableText(event.source_fault_id)
-          || event.source_recovered !== null && typeof event.source_recovered !== 'boolean'
-          || event.handling !== null && (!event.handling || typeof event.handling.handled !== 'boolean' || typeof event.handling.note !== 'string')
-          || handlingState === 'UNRECORDED' && event.handling !== null
-          || handlingState === 'UNHANDLED' && event.handling?.handled !== false
-          || handlingState === 'HANDLED' && event.handling?.handled !== true)
-        || new Set(result.items.map(event => event.id)).size !== result.items.length) {
-        throw new ApiError(200, 'DEVICE_FAULT_RESPONSE_INVALID', '本设备故障记录范围或状态未确认')
-      }
-      return result
-    },
-  })
 }

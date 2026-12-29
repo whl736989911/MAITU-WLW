@@ -2,6 +2,7 @@ package com.fireplatform;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fireplatform.configuration.AlarmBaseConfigurationQueries;
@@ -20,7 +21,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class AlarmReminderSchedulerTest {
-    private void handledDueAlarmIsCancelledButFutureScheduleIsUnchanged(DriverManagerDataSource source) {
+    private void legacyTimerRowsAreCancelledWithoutSending(DriverManagerDataSource source) {
         var jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE alarms(tenant_id VARCHAR(64) NOT NULL,id VARCHAR(64) NOT NULL,response_state VARCHAR(16) NOT NULL,occurred_at TIMESTAMP WITH TIME ZONE NOT NULL,PRIMARY KEY(tenant_id,id))");
         jdbc.execute("CREATE TABLE alarm_reminder_schedule(tenant_id VARCHAR(64) NOT NULL,alarm_id VARCHAR(64) NOT NULL,cycle_number BIGINT NOT NULL,cycle_started_at TIMESTAMP WITH TIME ZONE NOT NULL,period_hours INTEGER NOT NULL,next_due_at TIMESTAMP WITH TIME ZONE NOT NULL,status VARCHAR(16) NOT NULL,revision BIGINT NOT NULL,updated_at TIMESTAMP WITH TIME ZONE NOT NULL,PRIMARY KEY(tenant_id,alarm_id),FOREIGN KEY(tenant_id,alarm_id) REFERENCES alarms(tenant_id,id))");
@@ -32,32 +33,35 @@ class AlarmReminderSchedulerTest {
         var time = mock(DatabaseTime.class);
         when(time.expression()).thenReturn("CURRENT_TIMESTAMP");
         when(time.now()).thenReturn(now);
-        var scheduler = new AlarmReminderScheduler(jdbc, mock(AlarmBaseConfigurationQueries.class), mock(RealNotificationService.class), time);
+        var notifications = mock(RealNotificationService.class);
+        var scheduler = new AlarmReminderScheduler(jdbc, mock(AlarmBaseConfigurationQueries.class), notifications, time);
         var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
         Integer accepted = transaction.execute(status -> scheduler.processDue());
         assertThat(accepted).isZero();
-        assertThat(jdbc.queryForMap("SELECT status,cycle_number,revision FROM alarm_reminder_schedule WHERE alarm_id='handled-due'"))
-            .containsEntry("status", "CANCELLED");
-        assertThat(jdbc.queryForObject("SELECT revision FROM alarm_reminder_schedule WHERE alarm_id='handled-due'", Long.class)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT status FROM alarm_reminder_schedule WHERE alarm_id='handled-future'", String.class)).isEqualTo("WAITING");
-        assertThat(jdbc.queryForObject("SELECT revision FROM alarm_reminder_schedule WHERE alarm_id='handled-future'", Long.class)).isEqualTo(1L);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarms WHERE response_state='HANDLED'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT status,cycle_number,revision FROM alarm_reminder_schedule ORDER BY alarm_id"))
+            .allSatisfy(row -> { assertThat(row.get("status")).isEqualTo("CANCELLED"); assertThat(((Number) row.get("revision")).longValue()).isEqualTo(2L); });
+        transaction.executeWithoutResult(status -> {
+            scheduler.schedule("unit", "new-report", now);
+            scheduler.reconcileTenant("unit");
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM alarm_reminder_schedule", Integer.class)).isEqualTo(2);
+        verifyNoInteractions(notifications);
     }
 
-    @Test void h2CancelsOnlyDueHandledAlarm() {
-        handledDueAlarmIsCancelledButFutureScheduleIsUnchanged(new DriverManagerDataSource("jdbc:h2:mem:reminder-lock-" + UUID.randomUUID() + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", ""));
+    @Test void h2CancelsLegacyTimerRowsWithoutSending() {
+        legacyTimerRowsAreCancelledWithoutSending(new DriverManagerDataSource("jdbc:h2:mem:reminder-lock-" + UUID.randomUUID() + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", ""));
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "IOT_MIGRATION_PG_URL", matches = ".+")
-    void postgres17CancelsOnlyDueHandledAlarmWithoutLockingNullableJoin() throws SQLException {
+    void postgres17CancelsLegacyTimerRowsWithoutLockingNullableJoin() throws SQLException {
         var source = new DriverManagerDataSource(System.getenv("IOT_MIGRATION_PG_URL"), System.getenv("IOT_MIGRATION_PG_USER"), System.getenv("IOT_MIGRATION_PG_PASSWORD"));
         String schema = "reminder_lock_" + UUID.randomUUID().toString().replace("-", "");
         var root = new JdbcTemplate(source);
         root.execute("CREATE SCHEMA " + schema);
         source.setSchema(schema);
         try {
-            handledDueAlarmIsCancelledButFutureScheduleIsUnchanged(source);
+            legacyTimerRowsAreCancelledWithoutSending(source);
         } finally {
             source.setSchema("public");
             root.execute("DROP SCHEMA " + schema + " CASCADE");

@@ -2,15 +2,6 @@ import { request, scopeQuery } from './api'
 import { useSession } from './store'
 import type { Paginated } from './types'
 
-export type AlarmMergePolicy = {
-  tenant_id: string
-  revision: number
-  enabled: boolean
-  window_seconds: number | null
-  group_by: 'DEVICE_EVENT_TYPE'
-  scope_kind: 'UNIT'
-  updated_at: string | null
-}
 export type AlarmSession = {
   id: string
   tenant_id: string
@@ -56,15 +47,6 @@ export type AlarmSessionMember = {
 }
 
 const audiencePath = () => `/${useSession.getState().audience}/alarm-sessions`
-
-export const alarmMergeApi = {
-  get: (signal?: AbortSignal, tenantId?: string) =>
-    request<AlarmMergePolicy>('/management/alarm-merge-policy', { tenantScoped: true, tenantId, signal }),
-  history: (signal?: AbortSignal, tenantId?: string) =>
-    request<AlarmMergePolicy[]>('/management/alarm-merge-policy/history', { tenantScoped: true, tenantId, signal }),
-  save: (body: { expected_revision: number; enabled: boolean; window_seconds: number | null; reason: string }, key: string, signal?: AbortSignal, tenantId?: string) =>
-    request<AlarmMergePolicy>('/management/alarm-merge-policy', { tenantScoped: true, tenantId, headers: { 'Idempotency-Key': key }, method: 'PUT', body: JSON.stringify(body), signal }),
-}
 
 export const alarmSessionsApi = {
   list: (page: number, size: number | undefined, signal?: AbortSignal, tenantIds?: string[], placeIds?: string[], deviceId?: string, eventType?: string) => {

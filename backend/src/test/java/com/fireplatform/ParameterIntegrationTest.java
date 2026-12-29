@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.*;
 import com.fireplatform.bootstrap.Bootstrap;
 import com.fireplatform.configuration.*;
 import com.fireplatform.device.DeviceQueryService;
+import com.fireplatform.device.DeviceWorkbenchFilter;
+import com.fireplatform.legacyingest.facts.OfflineEventTask;
 import com.fireplatform.product.JsonPointerParser;
 import com.fireplatform.shared.*;
 import java.lang.reflect.*;
@@ -44,7 +46,7 @@ class ParameterIntegrationTest {
     @TestConfiguration static class Observations {
         @Bean @Primary Clock policyTestClock() { return Clock.fixed(NOW.toInstant(),ZoneOffset.UTC); }
     }
-    @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired Bootstrap bootstrap; @Autowired JsonPointerParser parser; @Autowired DeviceQueryService devices; @Autowired @Qualifier("dataSource") DataSource dataSource; @Autowired com.fireplatform.configuration.DatabaseTime databaseTime;
+    @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired Bootstrap bootstrap; @Autowired JsonPointerParser parser; @Autowired DeviceQueryService devices; @Autowired @Qualifier("dataSource") DataSource dataSource; @Autowired com.fireplatform.configuration.DatabaseTime databaseTime; @Autowired OfflineEventTask offlineTask;
     IngestionIntegrationTest f;
     @BeforeEach void reset() throws Exception { jdbc.update("DELETE FROM parameter_changes"); jdbc.update("DELETE FROM parameter_overrides"); f=new IngestionIntegrationTest(); f.mvc=mvc; f.json=json; f.jdbc=jdbc; f.bootstrap=bootstrap; f.parser=parser; f.reset(); jdbc.update("UPDATE numeric_settings SET setting_value=2880,revision=0 WHERE setting_key='offline_threshold_minutes'"); jdbc.update("UPDATE numeric_settings SET setting_value=20,revision=0 WHERE setting_key='default_page_size'"); jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated,integration_state) VALUES ('device-a-unactivated','tenant-a','Explicit unactivated fixture','fixture-a-unactivated','fixture','A2','UNKNOWN',FALSE,'LEGACY_UNVERIFIED')"); }
     String path(String scope,String id) { return "/api/management/parameter-values/"+scope+"/"+id+"/offline_threshold_minutes"; }
@@ -103,6 +105,42 @@ class ParameterIntegrationTest {
         f.call(HttpMethod.GET,"/api/customer/devices/device-b/effective-parameters",customer,null,null,null).andExpect(status().isNotFound()); f.call(HttpMethod.GET,"/api/customer/devices/device-a/effective-parameters",customer,"tenant-a",null,null).andExpect(status().isForbidden());
     }
 
+    @Test void retimedFireFutureTimestampAndHeartbeatlessGatewayStayConsistentAcrossScanListDetailAndStats() throws Exception {
+        jdbc.update("UPDATE numeric_settings SET setting_value=4320,revision=0 WHERE setting_key='offline_threshold_minutes'");
+        var now=databaseTime.now(); var heartbeat=now.minusHours(72); var fire=now.minusHours(2);
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",fire);
+        jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at) VALUES ('retimed-heartbeat','tenant-a','device-a','HEARTBEAT','source.heartbeat','{}',?,?),('retimed-fire','tenant-a','device-a','ALARM','thing.event.fire','{}',?,?)",heartbeat,heartbeat,fire,fire);
+        var item=item("device-a");
+        assertThat(item.get("connectivity").asText()).isEqualTo("ONLINE");
+        assertThat(item.at("/status_display/online_status").asText()).isEqualTo("ONLINE");
+        assertThat(devices.device("bootstrap-admin","tenant-a","device-a",false).connectivity()).isEqualTo("ONLINE");
+        var summary=devices.summary("bootstrap-admin","tenant-a");
+        assertThat(summary.online()).isEqualTo(1); assertThat(summary.offline()).isZero();
+        assertThat(summary.deviceTotal()).isEqualTo(summary.online()+summary.offline()+summary.unactivated()+summary.unknownConnectivity());
+        assertThat(offlineTask.scan()).isZero();
+
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",now.plusHours(1));
+        var futureItem=item("device-a");
+        assertThat(futureItem.get("connectivity").asText()).isEqualTo("UNKNOWN");
+        assertThat(futureItem.at("/status_display/online_status").asText()).isEqualTo("UNKNOWN");
+        assertThat(futureItem.at("/status_display/customer_status").asText()).isEqualTo("UNKNOWN");
+        assertThat(devices.device("bootstrap-admin","tenant-a","device-a",false).connectivity()).isEqualTo("UNKNOWN");
+        var unknownSummary=devices.summary("bootstrap-admin","tenant-a");
+        assertThat(unknownSummary.unknownConnectivity()).isEqualTo(1); assertThat(unknownSummary.online()).isZero(); assertThat(unknownSummary.offline()).isZero();
+        assertThat(unknownSummary.deviceTotal()).isEqualTo(unknownSummary.online()+unknownSummary.offline()+unknownSummary.unactivated()+unknownSummary.unknownConnectivity());
+        var workbench=devices.workbench("bootstrap-admin","tenant-a",1,100,DeviceWorkbenchFilter.parse(null,"UNKNOWN",null,null,null,null));
+        assertThat(workbench.metrics().unknownConnectivity()).isEqualTo(1);
+        assertThat(workbench.items()).extracting(DeviceQueryService.DeviceRow::id).containsExactly("device-a");
+        assertThat(offlineTask.scan()).isZero();
+
+        jdbc.update("DELETE FROM legacy_ingest_events WHERE tenant_id='tenant-a' AND device_id='device-a'");
+        jdbc.update("UPDATE devices SET last_message_at=? WHERE id='device-a'",now.minusHours(80));
+        assertThat(item("device-a").get("connectivity").asText()).isEqualTo("UNKNOWN");
+        var heartbeatlessSummary=devices.summary("bootstrap-admin","tenant-a");
+        assertThat(heartbeatlessSummary.unknownConnectivity()).isEqualTo(1); assertThat(heartbeatlessSummary.offline()).isZero();
+        assertThat(heartbeatlessSummary.deviceTotal()).isEqualTo(heartbeatlessSummary.online()+heartbeatlessSummary.offline()+heartbeatlessSummary.unactivated()+heartbeatlessSummary.unknownConnectivity());
+        assertThat(offlineTask.scan()).isZero();
+    }
     @Test void nearestPlacePolicyAppliesToTheCurrentSubtreeAndDeviceOverrideWins() throws Exception {
         jdbc.update("INSERT INTO places(id,tenant_id,name,parent_place_id) VALUES ('test-floor','tenant-a','Floor',?),('test-room','tenant-a','Room','test-floor'),('other-place','tenant-b','Other unit',NULL)",f.placeId);
         var observed=databaseTime.now().minusMinutes(12);

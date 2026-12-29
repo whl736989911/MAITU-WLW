@@ -321,9 +321,7 @@ public class RetentionService {
         switch(kind) {
             case "RAW_MESSAGES" -> {
                 scanned=rawMessages.countBefore(tenant,cutoff);
-                idSql="SELECT m.id FROM raw_messages m WHERE m.tenant_id=? AND m.received_at<? "
-                    +"AND NOT EXISTS(SELECT 1 FROM processing_tasks t WHERE t.raw_message_id=m.id) "
-                    +"AND NOT EXISTS(SELECT 1 FROM reparse_jobs j WHERE j.raw_message_id=m.id) ORDER BY m.id";
+                idSql=RawMessageRetention.CANDIDATES;
             }
             case "DEVICE_COMMANDS" -> {
                 scanned=commands.countBefore(tenant,cutoff);
@@ -338,7 +336,13 @@ public class RetentionService {
         digest.update((kind+"\n"+tenant+"\n"+cutoff.toInstant()).getBytes(StandardCharsets.UTF_8));
         long[] eligible={0};
         jdbc.query(idSql,(RowCallbackHandler)rs->{
-            digest.update(rs.getString(1).getBytes(StandardCharsets.UTF_8)); digest.update((byte)'\n'); eligible[0]++;
+            digest.update(rs.getString(1).getBytes(StandardCharsets.UTF_8));
+            if("RAW_MESSAGES".equals(kind)) {
+                // A new preview also changes what the operator would permanently remove.
+                digest.update((byte)':');
+                digest.update(rs.getString(2).getBytes(StandardCharsets.UTF_8));
+            }
+            digest.update((byte)'\n'); eligible[0]++;
         },tenant,cutoff);
         return new Candidates(scanned,eligible[0],HexFormat.of().formatHex(digest.digest()));
     }

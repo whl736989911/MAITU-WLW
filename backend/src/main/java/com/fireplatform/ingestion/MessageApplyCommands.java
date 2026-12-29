@@ -74,7 +74,7 @@ public class MessageApplyCommands {
         if(!APPLICABLE.contains(normalized.eventType()))return reject(raw,"EVENT_NOT_APPLICABLE",normalized,reason,request,actorId);
         boolean malformedTime=raw.occurredAt()==null && raw.occurredAtRaw()!=null && !raw.occurredAtRaw().isBlank();
         if(malformedTime)return reject(raw,"SOURCE_TIME_INVALID",normalized,reason,request,actorId);
-        boolean knownTime=raw.occurredAt()!=null;
+        boolean knownTime=raw.occurredAt()!=null && !raw.occurredAt().isAfter(raw.receivedAt());
         // A recovery without a source time has no causal proof; it must never close an unknown-time or newer fire.
         if(!knownTime && "RECOVERY".equals(normalized.eventType()))return reject(raw,"SOURCE_TIME_REQUIRED_FOR_RECOVERY",normalized,reason,request,actorId);
         Long lastSeq=null; OffsetDateTime lastOccurred=null;
@@ -88,7 +88,7 @@ public class MessageApplyCommands {
         }
         String currentPhysical=(String)device.getFirst()[2];
         String physical=currentPhysical,alarmId=null;
-        if("FIRE".equals(normalized.eventType())) { alarmId=alarms.fire(tenant,raw.deviceId(),raw.deviceName(),raw.address(),raw.occurredAt()); physical="FIRE"; }
+        if("FIRE".equals(normalized.eventType())) { alarmId=alarms.fire(tenant,raw.deviceId(),raw.deviceName(),raw.address(),raw.occurredAt(),raw.receivedAt()); physical="FIRE"; }
         else if("RECOVERY".equals(normalized.eventType())) { recoverKnownFires(tenant,raw.deviceId(),raw.occurredAt()); physical=alarms.hasActiveFire(tenant,raw.deviceId())?"FIRE":"NORMAL"; }
         BigDecimal battery=normalized.batteryPercent(); boolean batteryPresent=battery!=null; BigDecimal summaryBattery=batteryPresent&&battery.stripTrailingZeros().scale()<=0?battery:null;
         if(knownTime) {
@@ -115,7 +115,7 @@ public class MessageApplyCommands {
     private boolean watermarkMissing(String tenant,String deviceId) { return jdbc.queryForObject("SELECT COUNT(*) FROM device_message_watermark WHERE device_id=? AND tenant_id=?",Long.class,deviceId,tenant)==0; }
     /** Close only fires whose own source time is proven and not newer than this recovery occurrence. */
     private void recoverKnownFires(String tenant,String deviceId,OffsetDateTime occurredAt) {
-        var active=jdbc.query("SELECT id FROM alarms WHERE tenant_id=? AND device_id=? AND is_simulated=FALSE AND physical_state='FIRE' AND source_time_known=TRUE AND occurred_at<=? AND (last_event_at IS NULL OR last_event_at<=?) ORDER BY occurred_at,id FOR UPDATE",
+        var active=jdbc.query("SELECT id FROM alarms WHERE tenant_id=? AND device_id=? AND history_only=FALSE AND is_simulated=FALSE AND physical_state='FIRE' AND source_time_known=TRUE AND occurred_at<=? AND (last_event_at IS NULL OR last_event_at<=?) ORDER BY occurred_at,id FOR UPDATE",
             (rs,n)->rs.getString(1),tenant,deviceId,occurredAt,occurredAt);
         for(String alarmId:active) alarms.recoverAlarm(tenant,deviceId,alarmId,occurredAt);
     }

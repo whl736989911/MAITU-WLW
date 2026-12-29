@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api } from '@/lib/api'
+import { RegistrationPointPicker, pointFields, type RegistrationPoint } from './registration-point'
 import { useResource } from '@/lib/use-resource'
 import { useSession } from '@/lib/store'
 import { scopeTargetTenantId } from '@/lib/operation-target'
@@ -61,6 +62,7 @@ function DeviceForm({ editor, onSaved, onRefresh }: { editor: Exclude<DeviceEdit
   const [systemType, setSystemType] = useState(device?.system_type ?? '')
   const [deviceCategory, setDeviceCategory] = useState(device?.device_category ?? '')
   const [createTenantId, setCreateTenantId] = useState('')
+  const [point, setPoint] = useState<RegistrationPoint>()
   const scopeTenantIds = useSession(s => s.scopeTenantIds), scopePlaceIds = useSession(s => s.scopePlaceIds)
   const initialScope = useRef({ tenantIds: [...scopeTenantIds], placeIds: [...scopePlaceIds] })
   const targetPrefilled = useRef(false)
@@ -80,7 +82,7 @@ function DeviceForm({ editor, onSaved, onRefresh }: { editor: Exclude<DeviceEdit
   function submit(event: FormEvent) {
     event.preventDefault()
     if (editor.mode === 'create' && !ownerTenantId) { action.setError(new Error('请选择设备开户归属单位')); return }
-    if (editor.mode !== 'migrate' && !name.trim()) { action.setError(new Error('请填写设备名称')); return }
+    if (editor.mode === 'edit' && !name.trim()) { action.setError(new Error('请填写设备名称')); return }
     if (editor.mode === 'create' && !placeId) { action.setError(new Error('请先选择设备所属位置；设备不能没有位置')); return }
     if (editor.mode === 'edit' && !placeId) { action.setError(new Error('请选择设备所属位置；设备不能没有位置')); return }
     if (editor.mode === 'create' && !/^[\x21-\x7e]{1,64}$/.test(eui)) { action.setError(new Error('设备标识需为1–64位安全ASCII，不假设所有品牌为16位十六进制')); return }
@@ -88,9 +90,9 @@ function DeviceForm({ editor, onSaved, onRefresh }: { editor: Exclude<DeviceEdit
     if (editor.mode === 'migrate' && !device?.place_id) { action.setError(new Error('设备尚未归属真实位置；请先在元数据编辑中显式选择位置，再进行版本迁移')); return }
     if (editor.mode === 'migrate' && (!reason.trim() || versionId === device?.product_version_id || (device?.product_id && chosenVersion?.product_id !== device.product_id))) { action.setError(new Error('迁移需填写原因、选择同产品的不同已发布版本')); return }
     if (device && !Number.isSafeInteger(device.revision)) { action.setError(new Error('当前设备未提供有效revision，请刷新后重新打开')); return }
-    if (editor.mode === 'migrate' && !action.confirming) { action.setError(undefined); action.setConfirming(true); return }
+    if ((editor.mode === 'migrate' || (point && point.active_count > 0)) && !action.confirming) { action.setError(undefined); action.setConfirming(true); return }
     void action.run((key, signal) => {
-      if (editor.mode === 'create') return api.createDevice({ name: name.trim(), address: address.trim(), place_id: placeId, device_eui: eui, product_version_id: versionId, system_type: systemType.trim() || null, device_category: deviceCategory.trim() || null }, key, signal, ownerTenantId)
+      if (editor.mode === 'create') return api.createDevice({ ...pointFields(point), name: name.trim() || eui, address: address.trim(), place_id: placeId, device_eui: eui, product_version_id: versionId, system_type: systemType.trim() || null, device_category: deviceCategory.trim() || null }, key, signal, ownerTenantId)
       if (editor.mode === 'edit') return api.updateDevice(device!.id, { name: name.trim(), address: address.trim(), place_id: placeId, system_type: systemType.trim(), device_category: deviceCategory.trim(), expected_revision: device!.revision! }, key, signal, ownerTenantId)
       return api.migrateDevice(device!.id, { product_version_id: versionId, expected_revision: device!.revision!, reason: reason.trim() }, key, signal, ownerTenantId)
     }, onSaved)
@@ -101,7 +103,7 @@ function DeviceForm({ editor, onSaved, onRefresh }: { editor: Exclude<DeviceEdit
       <SheetDescription>{editor.mode === 'create' ? '开户不是一次上报。新设备为UNKNOWN / 未激活 / 待接入联调，不生成报警；系统与类别仅由操作者登记。' : editor.mode === 'migrate' ? '只更新固定版本绑定和revision，绝不改物理状态、上报时间、电量、旧事件或报警。' : '编辑名称、地址、所属位置及手工登记的所属系统/设备类别；旧报警和已记录的位置快照不改写。'}</SheetDescription>
     </SheetHeader>
     <div className="review-body"><form className="form-stack" onSubmit={submit}>
-      {action.confirming && editor.mode === 'migrate' ? <OperationConfirmation action={action} title={`二次确认 · ${title}`} submitLabel={`确认${title}`} refresh={onRefresh} warning="显式迁移只变更绑定，不改变设备物理状态或旧事件/报警；不会批量切换到最新版本。">
+      {action.confirming && point ? <OperationConfirmation action={action} title="确认在此安装点增装" submitLabel="确认增装" refresh={() => action.setConfirming(false)} warning="原设备继续在用，本次新增不会替换原设备。"><p>{unit?.name} · {point.address} · 已有 {point.active_count} 台</p><p>点位编号：{point.id}</p><p>新设备：{eui}</p></OperationConfirmation> : action.confirming && editor.mode === 'migrate' ? <OperationConfirmation action={action} title={`二次确认 · ${title}`} submitLabel={`确认${title}`} refresh={onRefresh} warning="显式迁移只变更绑定，不改变设备物理状态或旧事件/报警；不会批量切换到最新版本。">
         <p>设备：{device?.id ?? eui} · {name}</p>
         <p>具体目标版本：v{chosenVersion?.version_number} · {versionId}</p>
         {device && <p>expected_revision：{device.revision}</p>}
@@ -109,12 +111,13 @@ function DeviceForm({ editor, onSaved, onRefresh }: { editor: Exclude<DeviceEdit
       </OperationConfirmation> : <>
         {device && <><div className="identity-readonly mono">{device.id} · EUI {reported(device.device_eui)} · revision {device.revision ?? '未上报'}<br/>版本 {device.product_version_id ?? '未绑定模板'}</div><div className="device-snapshot"><Status value={device.physical_state} dimension="physical"/><span>电量 {battery(device.battery_percent, device.battery_percent_json)} · 最后上报 {dateTime(device.last_message_at)}</span></div></>}
         {editor.mode !== 'migrate' && <>
-          {editor.mode === 'create' && <div className="field"><Label htmlFor="device-owner-tenant">开户归属单位（必选）</Label><select id="device-owner-tenant" className="native-select" required value={createTenantId} disabled={createScope.loading} onChange={event => { setCreateTenantId(event.target.value); setPlaceId(''); action.touch() }}><option value="">{createScope.loading ? '读取授权单位…' : '请选择单位'}</option>{createScope.data?.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>{createScope.error != null && <ErrorNotice error={createScope.error} retry={createScope.refresh}/>}</div>}
-          <div className="field"><Label htmlFor="device-name">设备名称</Label><Input id="device-name" required value={name} onChange={e => { setName(e.target.value); action.touch() }}/></div>
-          <div className="field"><Label htmlFor="device-address">安装地址</Label><Input id="device-address" value={address} onChange={e => { setAddress(e.target.value); action.touch() }}/></div>
+          {editor.mode === 'create' && <div className="field"><Label htmlFor="device-owner-tenant">开户归属单位（必选）</Label><select id="device-owner-tenant" className="native-select" required value={createTenantId} disabled={createScope.loading} onChange={event => { setCreateTenantId(event.target.value); if (point) { setPoint(undefined); setAddress('') } setPlaceId(''); action.touch() }}><option value="">{createScope.loading ? '读取授权单位…' : '请选择单位'}</option>{createScope.data?.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select>{createScope.error != null && <ErrorNotice error={createScope.error} retry={createScope.refresh}/>}</div>}
+          <div className="field"><Label htmlFor="device-name">设备名称</Label><Input id="device-name" required={editor.mode === 'edit'} placeholder={eui || '默认使用设备编号'} value={name} onChange={e => { setName(e.target.value); action.touch() }}/></div>
+          <div className="field"><Label htmlFor="device-address">安装位置</Label><Input id="device-address" required readOnly={!!point} value={address} onChange={e => { setAddress(e.target.value); action.touch() }}/></div>
           <div className="field"><Label htmlFor="device-system-type">所属系统（人工登记）</Label><Input id="device-system-type" maxLength={80} value={systemType} onChange={e => { setSystemType(e.target.value); action.touch() }} placeholder="未指定时留空"/><p className="muted-note">手工登记，不根据型号或历史报警推断；留空表示未指定。</p></div>
           <div className="field"><Label htmlFor="device-category">设备类别（人工登记）</Label><Input id="device-category" maxLength={80} value={deviceCategory} onChange={e => { setDeviceCategory(e.target.value); action.touch() }} placeholder="未指定时留空"/></div>
-          {showPlace && <div className="field"><Label htmlFor="device-place">所属位置（必选）</Label><select id="device-place" className="native-select" required value={placeId} disabled={!ownerTenantId || createScope.loading || createScope.error != null} onChange={e => { setPlaceId(e.target.value); action.touch() }}><option value="">{!ownerTenantId ? (editor.mode === 'create' ? '请先明确选择开户单位' : '设备归属单位未确认') : createScope.loading ? '读取位置…' : '请选择位置'}</option>{(unit?.places ?? []).map(place => <option key={place.id} value={place.id}>{placePath(place, unit?.places ?? [])}</option>)}</select>{createScope.error != null && <ErrorNotice error={createScope.error} retry={createScope.refresh}></ErrorNotice>}{ownerTenantId && !createScope.loading && createScope.error == null && !(unit?.places?.length) && <p className="muted-note">设备所属单位还没有可用位置，请先在「单位位置」创建位置。</p>}{device && !device.place_id && <p className="notice">历史设备尚未归属位置。请选择真实位置完成修复；不自动指定占位位置。</p>}</div>}
+          {showPlace && <div className="field"><Label htmlFor="device-place">所属位置（必选）</Label><select id="device-place" className="native-select" required value={placeId} disabled={!ownerTenantId || createScope.loading || createScope.error != null} onChange={e => { if (point) { setPoint(undefined); setAddress('') } setPlaceId(e.target.value); action.touch() }}><option value="">{!ownerTenantId ? (editor.mode === 'create' ? '请先明确选择开户单位' : '设备归属单位未确认') : createScope.loading ? '读取位置…' : '请选择位置'}</option>{(unit?.places ?? []).map(place => <option key={place.id} value={place.id}>{placePath(place, unit?.places ?? [])}</option>)}</select>{createScope.error != null && <ErrorNotice error={createScope.error} retry={createScope.refresh}></ErrorNotice>}{ownerTenantId && !createScope.loading && createScope.error == null && !(unit?.places?.length) && <p className="muted-note">设备所属单位还没有可用位置，请先在「单位位置」创建位置。</p>}{device && !device.place_id && <p className="notice">历史设备尚未归属位置。请选择真实位置完成修复；不自动指定占位位置。</p>}</div>}
+          {editor.mode === 'create' && ownerTenantId && placeId && <RegistrationPointPicker key={JSON.stringify([ownerTenantId, placeId])} tenant={ownerTenantId} place={placeId} value={point} choose={value => { setPoint(value); setAddress(value?.address ?? ''); action.touch() }}/>}
         </>}
         {editor.mode === 'create' && <div className="field"><Label htmlFor="device-eui">设备EUI / 标识</Label><Input id="device-eui" required maxLength={64} autoComplete="off" value={eui} onChange={e => { setEui(e.target.value); action.touch() }}/><p className="muted-note">平台唯一，安全ASCII，上限64；不假设固定16位十六进制。</p></div>}
         {editor.mode !== 'edit' && <PublishedVersionPicker value={versionId} lockedProductId={editor.mode === 'migrate' ? device?.product_id : undefined} excludedVersionId={device?.product_version_id} onChange={(id, version) => { setVersionId(id); setChosenVersion(version); action.touch() }}/>}

@@ -13,7 +13,10 @@ public final class VendorDeviceInputs {
         @NotBlank @Size(max=64) String placeId,
         @Size(max=500) String address,
         @Size(max=64) String legacyProfileId,
-        @Pattern(regexp="[\\x21-\\x7e]{1,128}") String upstreamDeviceId) { }
+        @Pattern(regexp="[\\x21-\\x7e]{1,128}") String upstreamDeviceId,
+        @Size(max=64) String pointId,
+        @Min(0) Long pointRevision,
+        Boolean confirmAdd) { }
 
     public record ConfirmAep(
         @NotBlank @Pattern(regexp="[\\x21-\\x7e]{1,128}") String upstreamDeviceId,

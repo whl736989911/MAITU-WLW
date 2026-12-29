@@ -30,6 +30,12 @@ class IngestionIntegrationTest {
     @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired Bootstrap bootstrap; @Autowired JsonPointerParser parser;
     String root, placeId;
     @BeforeEach void reset() throws Exception {
+        jdbc.update("DELETE FROM processing_attempts");
+        jdbc.update("DELETE FROM processing_tasks");
+        jdbc.update("DELETE FROM maintenance_record_anomalies");
+        jdbc.update("DELETE FROM field_maintenance_records");
+        jdbc.update("DELETE FROM duty_fault_handling_history");
+        jdbc.update("DELETE FROM duty_fault_handlings");
         for(String table:List.of("hikvision_subscription_observations","hikvision_subscription_attempts","hikvision_subscription_operations","fire_archive_attachments","fire_archive_history","fire_archives","maintenance_work_order_replacements","maintenance_work_order_transitions","maintenance_work_logs","maintenance_work_orders","alarm_notification_claims","alarm_session_events","alarm_session_members","alarm_sessions","alarm_merge_policy_revisions","alarm_merge_policies","device_registration_events","device_registrations","device_service_command_attempts","device_service_commands","device_parameter_snapshots","device_source_bindings","device_capability_evidence","device_service_definitions","payment_paid_transactions","payment_reconciliation_differences","payment_reconciliation_runs"))jdbc.update("DELETE FROM "+table);
         N04TestScopes.clear(jdbc);
         for(String table:List.of("legacy_ingest_quarantines","place_transfer_nodes","place_transfers","device_transfer_alias_history","device_transfers","notification_automation_intents","alarm_configuration_outcomes","alarm_reminder_schedule","resource_linkage_outcomes","resource_linkage_rules","alarm_base_configurations","alarm_trace_entries","legacy_ingest_events","legacy_ingest_messages","device_aliases","message_previews","raw_messages","active_source_bindings","source_bindings","ingestion_sources","device_battery_threshold_changes","device_battery_threshold_overrides", "device_place_history", "device_version_history", "device_profile_snapshots","profile_rules","device_battery_observations","device_events","alarms","devices","places","product_versions","products","identity_command_records","idempotency_records","sessions","user_permissions","user_tenant_grants","app_users","tenants","audit_log")) jdbc.update("DELETE FROM "+table);
@@ -106,7 +112,35 @@ class IngestionIntegrationTest {
         call(HttpMethod.GET,"/api/management/processing-tasks",root,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
         for(String path:List.of("/api/management/sources","/api/management/messages","/api/management/processing-tasks")) call(HttpMethod.GET,path+"?scope_selected=true&scope_tenant_ids=&scope_place_ids=",root,null,null,null).andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
         call(HttpMethod.GET,"/api/management/messages/"+raw,root,"tenant-a",null,null).andExpect(status().isOk());
+        String history="/api/management/messages/"+raw+"/tasks";
+        call(HttpMethod.GET,history,root,"tenant-a",null,null).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='tasks:read'");
+        call(HttpMethod.GET,history,root,"tenant-a",null,null).andExpect(status().isForbidden());
     }
+    @Test void taskTraceUsesCapturedIdentityAndOrdersAttemptsWithoutReturningResultBodies() throws Exception {
+        var version=published(product().get("id").asText(),"1");
+        var device=register(version,false); var source=source("tenant-a",false);
+        bind(source,device,"vendor",0,"trace-bind").andExpect(status().isOk());
+        String id=body(capture(source,"trace-id","vendor","{}",null).andExpect(status().isOk())).get("raw_message_id").asText();
+        jdbc.update("""
+            INSERT INTO processing_tasks(id,kind,tenant_id,raw_message_id,source_id,source_message_id,device_id,device_name,
+              product_version_id,actor_id,actor_revision,tenant_revision,source_revision,expected_device_revision,reason,
+              status,attempt_count,max_attempts,available_at,created_at,result_json)
+            SELECT 'old-task','SIMULATED_MESSAGE_APPLY',tenant_id,id,source_id,source_message_id,device_id,device_name,
+              product_version_id,'bootstrap-admin',0,0,0,0,'history','REJECTED',2,2,received_at,received_at,'{}'
+            FROM raw_messages WHERE id=?
+            """,id);
+        for(int attempt:List.of(2,1))
+            jdbc.update("INSERT INTO processing_attempts(id,task_id,attempt_no,lease_token,worker_id,started_at,outcome,error_code) VALUES(?,'old-task',?,?,'worker',CURRENT_TIMESTAMP,?,'INVALID_TIME')",
+                "try-"+attempt,attempt,attempt,attempt==1?"RETRY":"REJECTED");
+        String path="/api/management/messages/"+id+"/tasks";
+        call(HttpMethod.GET,path,root,"tenant-a",null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].status").value("REJECTED")).andExpect(jsonPath("$[0].result").doesNotExist())
+            .andExpect(jsonPath("$[0].attempts[0].outcome").value("RETRY"))
+            .andExpect(jsonPath("$[0].attempts[1].error_code").value("INVALID_TIME"));
+        call(HttpMethod.GET,path,root,"tenant-b",null,null).andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+    }
+
     @Test void realPrimarySourcesRaceThroughDatabaseUniquenessAndRequireExplicitDetach() throws Exception {
         var version=published(product().get("id").asText(),"1"); var device=register(version,false); var first=source("tenant-a",false); var second=source("tenant-a",false);
         try(var executor=Executors.newFixedThreadPool(2)) {

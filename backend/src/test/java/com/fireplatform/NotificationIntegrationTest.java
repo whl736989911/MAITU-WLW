@@ -34,9 +34,10 @@ class NotificationIntegrationTest {
     @DynamicPropertySource static void environment(DynamicPropertyRegistry r){IngestionIntegrationTest.environment(r);}
     @Autowired MockMvc mvc; @Autowired ObjectMapper json; @Autowired JdbcTemplate jdbc; @Autowired Bootstrap bootstrap; @Autowired JsonPointerParser parser; @Autowired ContactPhoneStorage phones; @Autowired DatabaseTime time; @Autowired NotificationChannelPolicyService channelPolicies; @Autowired NotificationProviderAttemptService providerAttempts; @Autowired com.fireplatform.configuration.AlarmBaseConfigurationQueries baseConfiguration; @Autowired NotificationProviderService providerService;
     @Autowired NotificationResourceService realResources;
+    @Autowired NotificationDeliveryReceiptCommands receipts;
     IngestionIntegrationTest f;
     @BeforeEach void reset()throws Exception{clear(jdbc);f=new IngestionIntegrationTest();f.mvc=mvc;f.json=json;f.jdbc=jdbc;f.bootstrap=bootstrap;f.parser=parser;f.reset();jdbc.update("INSERT INTO notification_channel_policies(id,tenant_id,scope_type,scope_key,sms_enabled,voice_enabled,revision,changed_at) VALUES ('test-policy-a','tenant-a','UNIT','tenant-a',TRUE,TRUE,1,CURRENT_TIMESTAMP)");}
-    static void clear(JdbcTemplate jdbc){jdbc.update("DELETE FROM notification_provider_attempts");jdbc.update("DELETE FROM notification_resource_ledger");jdbc.update("DELETE FROM notification_resource_accounts");jdbc.update("DELETE FROM real_notification_completions");jdbc.update("DELETE FROM notification_channel_policies");jdbc.update("UPDATE devices SET place_id=NULL WHERE place_id IN ('policy-parent','policy-child')");jdbc.update("DELETE FROM places WHERE id IN ('policy-child','policy-parent')");for(String table:List.of("notification_rule_receivers","notification_rules","notification_templates","notification_contacts"))jdbc.update("DELETE FROM "+table);jdbc.update("UPDATE notification_contact_key_guard SET fingerprint=NULL WHERE id=1");}
+    static void clear(JdbcTemplate jdbc){jdbc.update("DELETE FROM notification_delivery_receipt_observations");jdbc.update("DELETE FROM notification_delivery_receipts");jdbc.update("DELETE FROM notification_provider_attempts");jdbc.update("DELETE FROM notification_resource_ledger");jdbc.update("DELETE FROM notification_resource_orders");jdbc.update("DELETE FROM notification_resource_accounts");jdbc.update("DELETE FROM real_notification_completions");jdbc.update("DELETE FROM notification_channel_policies");jdbc.update("UPDATE devices SET place_id=NULL WHERE place_id IN ('policy-parent','policy-child')");jdbc.update("DELETE FROM places WHERE id IN ('policy-child','policy-parent')");for(String table:List.of("notification_rule_receivers","notification_rules","notification_templates","notification_contacts"))jdbc.update("DELETE FROM "+table);jdbc.update("UPDATE notification_contact_key_guard SET fingerprint=NULL WHERE id=1");}
     Map<String,Object> contactInput(String name,String phone,boolean enabled){var out=new HashMap<String,Object>();out.put("name",name);out.put("contact_type","FIRE_RESPONSIBLE");out.put("phone",phone);out.put("enabled",enabled);out.put("reason","Explicit contact fixture");return out;}
     ResultActions call(HttpMethod method,String path,String tenant,String key,Object body)throws Exception{return f.call(method,"/api/management"+path,f.root,tenant,key,body);}
     JsonNode contact(String name,String phone)throws Exception{return f.body(call(HttpMethod.POST,"/notification-contacts","tenant-a",UUID.randomUUID().toString(),contactInput(name,phone,true)).andExpect(status().isCreated()));}
@@ -83,16 +84,17 @@ class NotificationIntegrationTest {
         var resources=org.mockito.Mockito.mock(NotificationResourceService.class);
         var suppression=org.mockito.Mockito.mock(SuppressionCommands.class);
         org.mockito.Mockito.when(suppression.blocked("tenant-a", "device-a", true, alarm)).thenReturn(false);
-        var real=new RealNotificationService(jdbc,phones,client,resources,suppression,providerAttempts,providerService,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime());
+        var real=new RealNotificationService(jdbc,phones,client,resources,suppression,providerAttempts,providerService,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime(),new com.fireplatform.notification.NotificationRecipients(jdbc));
         var anchor=time.now().minusSeconds(1);
         assertThat(real.runDueReminder("tenant-a",alarm,1,anchor).lastAcceptedAt()).isNotNull();
         assertThat(real.runDueReminder("tenant-a",alarm,1,anchor).lastAcceptedAt()).isNotNull();
+        jdbc.update("UPDATE alarms SET reminder_round=2,reminder_due=TRUE WHERE id=?",alarm);
         org.mockito.Mockito.verify(client,org.mockito.Mockito.times(5)).sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
         org.mockito.Mockito.verify(client,org.mockito.Mockito.times(5)).sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
         assertThat(real.runDueReminder("tenant-a",alarm,2,time.now().minusSeconds(1)).lastAcceptedAt()).isNotNull();
         org.mockito.Mockito.verify(client,org.mockito.Mockito.times(10)).sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
         org.mockito.Mockito.verify(client,org.mockito.Mockito.times(10)).sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
-        assertThat(jdbc.queryForList("SELECT DISTINCT occurrence_key FROM notification_provider_attempts WHERE alarm_id=? ORDER BY occurrence_key",String.class,alarm)).containsExactly("REMINDER:1","REMINDER:2");
+        assertThat(jdbc.queryForList("SELECT DISTINCT occurrence_key FROM notification_provider_attempts WHERE alarm_id=? ORDER BY occurrence_key",String.class,alarm)).extracting(k->k.split(":LEVEL:")[0]).containsOnly("ROUND:1","ROUND:2");
     }
     @Test void authorizedContactOverviewIncludesRealRowsFromEveryGrantedUnitAndTreeSelectionNarrows()throws Exception{
         jdbc.update("INSERT INTO tenants(id,name) VALUES ('tenant-c','Unauthorized tenant')");
@@ -123,20 +125,18 @@ class NotificationIntegrationTest {
         var listed=f.body(f.call(HttpMethod.GET,"/api/customer/notification-settings/contacts?page=1",customer,null,null,null).andExpect(status().isOk()));assertThat(listed.at("/items/0/tenant_id").asText()).isEqualTo("tenant-a");assertThat(listed.at("/items/0/tenant_name").asText()).isEqualTo("Ingestion test tenant A");
         var stored=jdbc.queryForMap("SELECT phone_cipher,phone_mac FROM notification_contacts WHERE tenant_id='tenant-a' AND id=?",contactId);assertThat(stored.get("phone_cipher").toString()).doesNotContain("13800001234");
         var foreignPhone=phones.protect("tenant-b",phones.normalize("13800001235"));jdbc.update("INSERT INTO notification_contacts(id,tenant_id,name,contact_type,phone_cipher,phone_nonce,phone_masked,phone_mac,enabled,created_at) VALUES ('foreign-contact','tenant-b','Foreign','DUTY_OFFICER',?,?,?,?,TRUE,CURRENT_TIMESTAMP)",foreignPhone.cipher(),foreignPhone.nonce(),foreignPhone.masked(),foreignPhone.mac());
-        var body=ruleInput("Customer fault rule",List.of(Map.of("channel","SMS","contact_id",contactId,"level",1),Map.of("channel","VOICE","contact_id",contactId,"level",1)),0,0);body.put("event_scope","FAULT");
-        var rule=f.body(f.call(HttpMethod.POST,"/api/customer/notification-settings/rules",customer,null,"customer-fault-rule",body).andExpect(status().isCreated()));assertThat(rule.get("event_scope").asText()).isEqualTo("FAULT");assertThat(rule.has("alarm_id")).isFalse();
-        var foreign=ruleInput("Cross-unit",List.of(Map.of("channel","SMS","contact_id","foreign-contact","level",1),Map.of("channel","VOICE","contact_id","foreign-contact","level",1)),0,0);foreign.put("event_scope","FAULT");
+        var body=ruleInput("Customer fire rule",List.of(Map.of("channel","SMS","contact_id",contactId,"level",1),Map.of("channel","VOICE","contact_id",contactId,"level",1)),0,0);body.put("event_scope","FIRE");
+        var rule=f.body(f.call(HttpMethod.POST,"/api/customer/notification-settings/rules",customer,null,"customer-fault-rule",body).andExpect(status().isCreated()));assertThat(rule.get("event_scope").asText()).isEqualTo("FIRE");assertThat(rule.has("alarm_id")).isFalse();
+        var foreign=ruleInput("Cross-unit",List.of(Map.of("channel","SMS","contact_id","foreign-contact","level",1),Map.of("channel","VOICE","contact_id","foreign-contact","level",1)),0,0);foreign.put("event_scope","FIRE");
         f.call(HttpMethod.POST,"/api/customer/notification-settings/rules",customer,null,"customer-cross-unit-rule",foreign).andExpect(status().isNotFound());
         body.put("expected_revision",99);f.call(HttpMethod.PUT,"/api/customer/notification-settings/rules/"+rule.get("id").asText(),customer,null,"customer-stale-rule",body).andExpect(status().isConflict());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_rules WHERE tenant_id='tenant-a' AND event_scope='FAULT'",Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_rules WHERE tenant_id='tenant-a' AND event_scope='FIRE'",Long.class)).isEqualTo(1);
     }
     void initialNotificationFixtures() throws Exception {
         var receiver=contact("Controlled notification receiver","13800001238");
         var receivers=List.<Map<String,Object>>of(Map.of("channel","SMS","contact_id",receiver.path("id").asText(),"level",1),Map.of("channel","VOICE","contact_id",receiver.path("id").asText(),"level",1));
-        for(String kind:List.of("FIRE","FAULT")){
-            var input=ruleInput(kind+" initial notification",receivers,0,0);input.put("event_scope",kind);
-            call(HttpMethod.POST,"/notification-rules","tenant-a",UUID.randomUUID().toString(),input).andExpect(status().isCreated());
-        }
+        var input=ruleInput("FIRE initial notification",receivers,0,0);
+        call(HttpMethod.POST,"/notification-rules","tenant-a",UUID.randomUUID().toString(),input).andExpect(status().isCreated());
         for(String channel:List.of("SMS","VOICE"))call(HttpMethod.POST,"/notification-resources/recharge","tenant-a",UUID.randomUUID().toString(),Map.of("owner_type","ORGANIZATION","owner_id","tenant-a","channel",channel,"quantity",100,"reference","Isolated notification regression")).andExpect(status().isOk());
     }
     AliyunNotificationClient initialNotificationClient() throws Exception {
@@ -152,12 +152,32 @@ class NotificationIntegrationTest {
         return initialNotificationWorker(client,spool,time);
     }
     RealNotificationService initialNotificationWorker(AliyunNotificationClient client,java.nio.file.Path spool,DatabaseTime workerTime){
-        return new RealNotificationService(jdbc,phones,client,realResources,org.mockito.Mockito.mock(SuppressionCommands.class),providerAttempts,providerService,baseConfiguration,channelPolicies,workerTime,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime());
+        return initialNotificationWorker(client,spool,workerTime,notificationRuntime());
+    }
+    RealNotificationService initialNotificationWorker(AliyunNotificationClient client,java.nio.file.Path spool,DatabaseTime workerTime,com.fireplatform.configuration.RuntimeConfig runtime){
+        return new RealNotificationService(jdbc,phones,client,realResources,org.mockito.Mockito.mock(SuppressionCommands.class),providerAttempts,providerService,baseConfiguration,channelPolicies,workerTime,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),runtime,new NotificationRecipients(jdbc));
+    }
+    @Test void onlyExplicitUnitAndChannelCanSubmitAndDebit(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+        var env=new MockEnvironment().withProperty("app.roles","all").withProperty("spring.datasource.url","jdbc:h2:mem:ownership")
+            .withProperty("fire.notification.real-enabled","true");
+        env.setActiveProfiles("test");
+        assertThatThrownBy(()->new com.fireplatform.configuration.RuntimeConfig(env)).isInstanceOf(IllegalStateException.class);
+        env.setProperty("app.notification-owned-channels","tenant-a:SMS,tenant-b:VOICE");
+        var client=initialNotificationClient();
+        new NotificationSpool(spool.toString()).writeCursor(time.now().minusMinutes(1));
+        var worker=initialNotificationWorker(client,spool,time,new com.fireplatform.configuration.RuntimeConfig(env));
+        String alarm=initialNotificationEvent("FIRE",time.now());
+        worker.dispatchInitialAlarm("tenant-a",alarm);
+        worker.poll();
+        org.mockito.Mockito.verify(client).sendSms(org.mockito.ArgumentMatchers.eq("+8613800001238"),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
+        assertThat(jdbc.queryForList("SELECT channel FROM notification_resource_ledger WHERE kind='CONSUME'",String.class)).containsExactly("SMS");
     }
     static com.fireplatform.configuration.RuntimeConfig notificationRuntime() {
         var environment=new MockEnvironment();
         environment.setActiveProfiles("test");
         environment.setProperty("app.roles","all");
+        environment.setProperty("app.notification-owned-channels","tenant-a:SMS,tenant-a:VOICE,tenant-a:WECHAT");
         environment.setProperty("spring.datasource.url","jdbc:h2:mem:notification-runtime");
         return new com.fireplatform.configuration.RuntimeConfig(environment);
     }
@@ -182,7 +202,7 @@ class NotificationIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
         assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
     }
-    @Test void freshWorkerBoundaryNotifiesStartupFiresImmediatelyAndFaultsOnTheFirstScan(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+    @Test void freshWorkerBoundaryNotifiesStartupFiresImmediatelyAndFaultsStayLocal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
         var client=initialNotificationClient();
         // A real process captures the lower bound when the worker starts, before any source report or scan.
         var boundary=time.now().minusSeconds(1);
@@ -194,19 +214,20 @@ class NotificationIntegrationTest {
         worker.dispatchInitialAlarm("tenant-a",fire);
         String fault=initialNotificationEvent("FAULT",time.now());
         worker.poll();
-        for(String id:List.of(fire,fault))assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=? AND status='SENT'",Long.class,id)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE tenant_id='tenant-a' AND kind='CONSUME'",Long.class)).isEqualTo(4L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=? AND status='SENT'",Long.class,fire)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=?",Long.class,fault)).isZero();
+        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE tenant_id='tenant-a' AND kind='CONSUME'",Long.class)).isEqualTo(2L);
         worker.poll();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id IN (?,?)",Long.class,fire,fault)).isEqualTo(4L);
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id IN (?,?)",Long.class,fire,fault)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(1L);
     }
     @Test void missingChannelResourcesProduceNoProviderCallNoLedgerEntryAndNoRepeatScan(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
         var client=initialNotificationClient();
         jdbc.update("DELETE FROM notification_resource_ledger");
-        jdbc.update("DELETE FROM notification_resource_accounts");
+        jdbc.update("DELETE FROM notification_resource_orders");jdbc.update("DELETE FROM notification_resource_accounts");
         new NotificationSpool(spool.toString()).writeCursor(time.now().minusMinutes(10));
         String id=initialNotificationEvent("FIRE",time.now().minusMinutes(1));
         var worker=initialNotificationWorker(client,spool);
@@ -261,69 +282,263 @@ class NotificationIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=? AND channel='VOICE' AND status='SENT'",Long.class,id)).isEqualTo(1L);
         org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
     }
-    @Test void testRecipientOverrideKeepsRealFireAndFaultRuleEligibility(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+    @Test void legacyOverrideStopsBothChannelsWithoutRepurposingPendingAlarms(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
         var client=initialNotificationClient();
         var recipient=org.mockito.Mockito.mock(NotificationProviderService.class);
-        org.mockito.Mockito.when(recipient.testRecipient()).thenReturn("+8613900001234");
+        org.mockito.Mockito.when(recipient.legacyOverrideActive()).thenReturn(true);
         var markers=new NotificationSpool(spool.toString());markers.writeCursor(time.now().minusMinutes(2));
-        for(String kind:List.of("FIRE","FAULT")) {
-            var second=contact("Second "+kind+" level",kind.equals("FIRE")?"13800001239":"13800001240");
-            String ruleId=jdbc.queryForObject("SELECT id FROM notification_rules WHERE tenant_id='tenant-a' AND name=? AND event_scope=?",String.class,kind+" initial notification",kind);
-            for(String channel:List.of("SMS","VOICE","WECHAT"))jdbc.update("INSERT INTO notification_rule_receivers(tenant_id,rule_id,contact_id,level,channel) VALUES ('tenant-a',?,?,2,?)",ruleId,second.path("id").asText(),channel);
-        }
-        var worker=new RealNotificationService(jdbc,phones,client,realResources,org.mockito.Mockito.mock(SuppressionCommands.class),providerAttempts,recipient,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime());
-        for(String kind:List.of("FIRE","FAULT")) {
-            String id=initialNotificationEvent(kind,time.now().minusMinutes(1));
-            // Production routes an immediate alarm insert through dispatchInitialAlarm, while FAULT sources are only consumed by poll().
-            if("FIRE".equals(kind))worker.dispatchInitialAlarm("tenant-a",id);else worker.poll();
-            var actual=providerAttempts.list("tenant-a",1,20).items().stream().filter(attempt->id.equals(attempt.sourceId())).toList();
-            assertThat(actual).hasSize(4).extracting(NotificationProviderAttemptService.Attempt::channel).containsExactlyInAnyOrder("SMS","SMS","VOICE","VOICE");
-            assertThat(actual).allSatisfy(attempt->{assertThat(attempt.status()).isEqualTo("SENT");assertThat(attempt.eventKind()).isEqualTo(kind);assertThat(attempt.contactId()).isNotEqualTo("TEST_OVERRIDE");});
-            assertThat(actual.stream().map(NotificationProviderAttemptService.Attempt::contactId).distinct().toList()).containsExactlyInAnyOrderElementsOf(jdbc.queryForList("SELECT DISTINCT rr.contact_id FROM notification_rules r JOIN notification_rule_receivers rr ON rr.rule_id=r.id WHERE r.tenant_id='tenant-a' AND r.event_scope=? AND rr.channel IN ('SMS','VOICE')",String.class,kind));
-        }
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(4L);
-        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(4L);
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.times(4)).sendSms(org.mockito.ArgumentMatchers.eq("+8613900001234"),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.times(4)).sendVoice(org.mockito.ArgumentMatchers.eq("+8613900001234"),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
-    }
-    @Test void testRecipientOverrideDoesNotCreateEligibilityWithoutARealContact(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
-        var client=initialNotificationClient();
-        var recipient=org.mockito.Mockito.mock(NotificationProviderService.class);
-        org.mockito.Mockito.when(recipient.testRecipient()).thenReturn("+8613900001234");
-        jdbc.update("UPDATE notification_rules SET enabled=FALSE");
-        String id=initialNotificationEvent("FAULT",time.now().minusMinutes(1));
-        var markers=new NotificationSpool(spool.toString());markers.writeCursor(time.now().minusMinutes(2));
-        var worker=new RealNotificationService(jdbc,phones,client,realResources,org.mockito.Mockito.mock(SuppressionCommands.class),providerAttempts,recipient,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime());
-        // FAULT has no alarm row, so its only real consumer is the poller; dispatchInitialAlarm would make this assertion vacuous.
+        var second=contact("Second FIRE level","13800001239");
+        String ruleId=jdbc.queryForObject("SELECT id FROM notification_rules WHERE tenant_id='tenant-a' AND name='FIRE initial notification' AND event_scope='FIRE'",String.class);
+        for(String channel:List.of("SMS","VOICE","WECHAT"))jdbc.update("INSERT INTO notification_rule_receivers(tenant_id,rule_id,contact_id,level,channel) VALUES ('tenant-a',?,?,2,?)",ruleId,second.path("id").asText(),channel);
+        var worker=new RealNotificationService(jdbc,phones,client,realResources,org.mockito.Mockito.mock(SuppressionCommands.class),providerAttempts,recipient,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime(),new com.fireplatform.notification.NotificationRecipients(jdbc));
+        String fire=initialNotificationEvent("FIRE",time.now().minusMinutes(1));
+        worker.dispatchInitialAlarm("tenant-a",fire);
+        String fault=initialNotificationEvent("FAULT",time.now().minusMinutes(1));
         worker.poll();
-        assertThat(providerAttempts.list("tenant-a",1,20).items()).noneMatch(attempt->id.equals(attempt.sourceId()));
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
+        assertThat(providerAttempts.list("tenant-a",1,20).items()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='CONSUME'",Long.class)).isZero();
+        org.mockito.Mockito.verifyNoInteractions(client);
+        org.mockito.Mockito.when(recipient.legacyOverrideActive()).thenReturn(false);
+        org.mockito.Mockito.when(recipient.legacyOverrideClearedAt()).thenReturn(time.now());
+        worker.poll();
+        org.mockito.Mockito.verifyNoInteractions(client);
+    }
+    @Test void overlappingRulesSendOncePerNumberChannelAndRound(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+        var client=initialNotificationClient();
+        String receiver=jdbc.queryForObject("SELECT id FROM notification_contacts WHERE tenant_id='tenant-a'",String.class);
+        var overlap=ruleInput("Overlapping FIRE",List.of(Map.of("channel","SMS","contact_id",receiver,"level",1),Map.of("channel","VOICE","contact_id",receiver,"level",1)),0,0);
+        call(HttpMethod.POST,"/notification-rules","tenant-a","overlap",overlap).andExpect(status().isCreated());
+        assertThat(assurancePreview("device-a","?kind=FIRE","tenant-a").get("steps").size()).isEqualTo(2);
+        new NotificationSpool(spool.toString()).writeCursor(time.now().minusMinutes(2));
+        var worker=initialNotificationWorker(client,spool);
+        var alarm=initialNotificationEvent("FIRE",time.now());
+        worker.dispatchInitialAlarm("tenant-a",alarm);
+        worker.poll();
+        org.mockito.Mockito.verify(client).sendSms(org.mockito.ArgumentMatchers.eq("+8613800001238"),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(client).sendVoice(org.mockito.ArgumentMatchers.eq("+8613800001238"),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString());
+        assertThat(jdbc.queryForList("SELECT settlement_state FROM notification_provider_attempts WHERE alarm_id=?",String.class,alarm)).containsExactly("CHARGED","CHARGED");
+        String attempt=jdbc.queryForObject("SELECT id FROM notification_provider_attempts WHERE alarm_id=? AND channel='SMS'",String.class,alarm);
+        var snapshot=jdbc.queryForObject("SELECT * FROM notification_provider_attempts WHERE id=?",(r,n)->
+            new NotificationDeliveryReceiptCommands.Row(attempt,"tenant-a","device-a","SMS","SENT",r.getString("provider_id"),
+                r.getString("destination_cipher"),r.getString("destination_nonce"),r.getString("destination_mac"),
+                r.getObject("snapshot_send_date",LocalDate.class),r.getString("account_fingerprint"),r.getString("out_id")),attempt);
+        var plan=new NotificationDeliveryReceiptCommands.Plan(snapshot,0,null,null,null);
+        var delivered=new NotificationDeliveryReceiptCommands.ObservationPayload("DELIVERED",null,"3","OK",null,snapshot.providerId(),null,null,null,null,null,"repeat");
+        receipts.applyScheduled(plan,delivered);
+        receipts.applyScheduled(plan,delivered);
+        var late=receipts.applyScheduled(plan,NotificationDeliveryReceiptCommands.refusal("PROVIDER_UNAVAILABLE"));
+        assertThat(late.state()).isEqualTo("DELIVERED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE reference=? AND kind='CONSUME'",Long.class,attempt)).isEqualTo(1);
+        providerAttempts.finish(attempt,"FAILED","late",null);
+        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_resource_ledger WHERE kind='REFUND'",Long.class)).isZero();
     }
 
-    @Test void sameTimeFireAndFaultBatchesBeyondOnePageAreNotLostOrChargedAgain(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+    @Test void pendingEscalationsCannotStarveLaterFirstDeliveries(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+        var client=initialNotificationClient();
+        var first=jdbc.queryForObject("SELECT id FROM notification_contacts WHERE tenant_id='tenant-a'",String.class);
+        var second=contact("Later receiver","13800001543");
+        var rule=jdbc.queryForObject("SELECT id FROM notification_rules WHERE tenant_id='tenant-a'",String.class);
+        jdbc.update("UPDATE notification_rules SET sms_escalation_interval_seconds=3600 WHERE id=?",rule);
+        jdbc.update("INSERT INTO notification_rule_receivers(tenant_id,rule_id,contact_id,level,channel) VALUES ('tenant-a',?,?,2,'SMS')",rule,second.get("id").asText());
+        var start=time.now().minusMinutes(2);
+        new NotificationSpool(spool.toString()).writeCursor(start);
+        for(int i=0;i<20;i++) initialNotificationEvent("FIRE",start.plusSeconds(i+1));
+        var last=initialNotificationEvent("FIRE",start.plusMinutes(1));
+        var worker=initialNotificationWorker(client,spool);
+        worker.poll(); worker.poll(); worker.poll();
+        assertThat(jdbc.queryForList("SELECT channel FROM notification_provider_attempts WHERE alarm_id=? AND contact_id=? AND status='SENT'",String.class,last,first)).containsExactlyInAnyOrder("SMS","VOICE");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE contact_id=?",Long.class,second.get("id").asText())).isZero();
+        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(21);
+    }
+
+    @Test void sameTimeFireAndFaultBatchesBeyondOnePageOnlyFireIsNotifiedAndCharged(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
         var client=initialNotificationClient();var start=time.now().minusMinutes(10);
         new NotificationSpool(spool.toString()).writeCursor(start);
-        var ids=new ArrayList<String>();
-        for(int i=0;i<21;i++)for(String kind:List.of("FIRE","FAULT"))ids.add(initialNotificationEvent(kind,start.plusMinutes(1)));
+        var fires=new ArrayList<String>();var faults=new ArrayList<String>();
+        for(int i=0;i<21;i++){fires.add(initialNotificationEvent("FIRE",start.plusMinutes(1)));faults.add(initialNotificationEvent("FAULT",start.plusMinutes(1)));}
         var worker=initialNotificationWorker(client,spool);worker.poll();worker.poll();
         initialNotificationWorker(client,spool).poll();
-        for(String id:ids)assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=? AND status='SENT'",Long.class,id)).isEqualTo(2L);
-        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(42L);
-        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(42L);
+        for(String id:fires)assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=? AND status='SENT'",Long.class,id)).isEqualTo(2L);
+        for(String id:faults)assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notification_provider_attempts WHERE source_id=?",Long.class,id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT sms_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(21L);
+        assertThat(jdbc.queryForObject("SELECT voice_used FROM notification_resource_accounts WHERE tenant_id='tenant-a'",Long.class)).isEqualTo(21L);
     }
-    @Test void faultConsumerRoutesRealSourceThroughProviderAndAttemptsWithoutAlarmIdentityAndNeverRetriesUnknown(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
-        var one=contact("Fault receiver","13800001236");var receivers=List.<Map<String,Object>>of(Map.of("channel","SMS","contact_id",one.get("id").asText(),"level",1),Map.of("channel","VOICE","contact_id",one.get("id").asText(),"level",1));var rule=ruleInput("Explicit fault rule",receivers,0,0);rule.put("event_scope","FAULT");f.call(HttpMethod.POST,"/api/management/notification-rules",f.root,"tenant-a",UUID.randomUUID().toString(),rule).andExpect(status().isCreated());
+    @Test void faultEvidenceNeverTriggersProviderAttemptsOrResourceReservation(@org.junit.jupiter.api.io.TempDir java.nio.file.Path spool)throws Exception{
+        var one=contact("Fault receiver","13800001236");var receivers=List.<Map<String,Object>>of(Map.of("channel","SMS","contact_id",one.get("id").asText(),"level",1),Map.of("channel","VOICE","contact_id",one.get("id").asText(),"level",1));var rule=ruleInput("Explicit fault rule",receivers,0,0);rule.put("event_scope","FAULT");f.call(HttpMethod.POST,"/api/management/notification-rules",f.root,"tenant-a",UUID.randomUUID().toString(),rule).andExpect(status().isBadRequest());
         String fault=UUID.randomUUID().toString();var occurred=time.now().minusSeconds(10);
         jdbc.update("INSERT INTO legacy_ingest_events(id,tenant_id,device_id,kind,method,params_json,observed_at,created_at,business_code) VALUES (?,'tenant-a','device-a','FAULT','FAULT','{}',?,?,'LOW_BATTERY')",fault,occurred,occurred);
         jdbc.update("INSERT INTO alarm_configuration_outcomes(id,tenant_id,source_kind,source_id,event_type,configuration_revision,outcome_kind,outcome,detail_json,occurred_at) VALUES (?,'tenant-a','LEGACY_FAULT',?,'LOW_BATTERY',1,'SUBSCRIPTION','SUBSCRIBED','{}',?)",UUID.randomUUID().toString(),fault,occurred);
-        var client=org.mockito.Mockito.mock(AliyunNotificationClient.class);org.mockito.Mockito.when(client.enabled()).thenReturn(true);org.mockito.Mockito.when(client.voiceReady()).thenReturn(true);org.mockito.Mockito.when(client.sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString())).thenThrow(new IllegalStateException("provider result unknown"));org.mockito.Mockito.when(client.sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyMap(),org.mockito.ArgumentMatchers.anyString())).thenReturn(new AliyunNotificationClient.Result(AliyunNotificationClient.Result.Outcome.ACCEPTED, "voice-id","ACCEPTED","provider-accepted"));
-        var resources=org.mockito.Mockito.mock(NotificationResourceService.class);org.mockito.Mockito.when(resources.reserve("tenant-a","device-a","SMS")).thenReturn(new NotificationResourceService.Reservation("account-a","SMS","tenant-a"));org.mockito.Mockito.when(resources.reserve("tenant-a","device-a","VOICE")).thenReturn(new NotificationResourceService.Reservation("account-a","VOICE","tenant-a"));
-        var suppression=org.mockito.Mockito.mock(SuppressionCommands.class);org.mockito.Mockito.when(suppression.blocked("tenant-a","device-a",false,fault)).thenReturn(false);
-        var worker=new RealNotificationService(jdbc,phones,client,resources,suppression,providerAttempts,providerService,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime());var markers=new NotificationSpool(spool.toString());markers.writeCursor(occurred.minusSeconds(1));worker.poll();worker.poll();
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.times(1)).sendSms(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.argThat(params->"LOW_BATTERY".equals(params.get("event_code"))&&"FAULT".equals(params.get("event_kind"))&&!params.containsKey("alarm_id")),org.mockito.ArgumentMatchers.anyString());
-        org.mockito.Mockito.verify(client,org.mockito.Mockito.times(1)).sendVoice(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.argThat(params->"LOW_BATTERY".equals(params.get("event_code"))&&"FAULT".equals(params.get("event_kind"))&&!params.containsKey("alarm_id")),org.mockito.ArgumentMatchers.anyString());
-        var attempts=providerAttempts.list("tenant-a",1,20).items();assertThat(attempts).hasSize(2);assertThat(attempts).allSatisfy(attempt->{assertThat(attempt.eventKind()).isEqualTo("FAULT");assertThat(attempt.sourceKind()).isEqualTo("LEGACY_FAULT");assertThat(attempt.sourceId()).isEqualTo(fault);assertThat(attempt.alarmId()).isNull();});assertThat(attempts).extracting(NotificationProviderAttemptService.Attempt::status).containsExactlyInAnyOrder("UNKNOWN","SENT");
+        var client=org.mockito.Mockito.mock(AliyunNotificationClient.class);var resources=org.mockito.Mockito.mock(NotificationResourceService.class);
+        var suppression=org.mockito.Mockito.mock(SuppressionCommands.class);
+        var worker=new RealNotificationService(jdbc,phones,client,resources,suppression,providerAttempts,providerService,baseConfiguration,channelPolicies,time,new NotificationSpool(spool.toString()),true,org.mockito.Mockito.mock(AlarmSessionNotificationGate.class),org.mockito.Mockito.mock(com.fireplatform.notification.officialaccount.WechatOfficialAccountChannel.class),notificationRuntime(),new com.fireplatform.notification.NotificationRecipients(jdbc));new NotificationSpool(spool.toString()).writeCursor(occurred.minusSeconds(1));worker.poll();worker.poll();
+        org.mockito.Mockito.verifyNoInteractions(client,resources,suppression);
+        assertThat(providerAttempts.list("tenant-a",1,20).items()).isEmpty();
         assertThat(jdbc.queryForObject("SELECT kind FROM legacy_ingest_events WHERE id=?",String.class,fault)).isEqualTo("FAULT");
+    }
+
+    JsonNode assurancePreview(String device,String query,String tenant)throws Exception{return f.body(f.call(HttpMethod.GET,"/api/management/notification-assurance/"+device+query,f.root,tenant,null,null).andExpect(status().isOk()));}
+    JsonNode assuranceCoverage(String query,String tenant)throws Exception{return f.body(f.call(HttpMethod.GET,"/api/management/notification-assurance"+query,f.root,tenant,null,null).andExpect(status().isOk()));}
+    JsonNode tenantContact(String tenant,String name,String phone,boolean enabled)throws Exception{return f.body(f.call(HttpMethod.POST,"/api/management/notification-contacts",f.root,tenant,UUID.randomUUID().toString(),contactInput(name,phone,enabled)).andExpect(status().isCreated()));}
+    JsonNode scopedRule(String tenant,String name,String scope,List<JsonNode> contacts,int interval)throws Exception{var receivers=new ArrayList<Map<String,Object>>();for(int i=0;i<contacts.size();i++){receivers.add(Map.of("channel","SMS","contact_id",contacts.get(i).get("id").asText(),"level",i+1));receivers.add(Map.of("channel","VOICE","contact_id",contacts.get(i).get("id").asText(),"level",i+1));}var input=ruleInput(name,receivers,interval,interval);input.put("event_scope",scope);return f.body(f.call(HttpMethod.POST,"/api/management/notification-rules",f.root,tenant,UUID.randomUUID().toString(),input).andExpect(status().isCreated()));}
+    void recharge(String tenant,String channel)throws Exception{f.call(HttpMethod.POST,"/api/management/notification-resources/recharge",f.root,tenant,UUID.randomUUID().toString(),Map.of("owner_type","ORGANIZATION","owner_id",tenant,"channel",channel,"quantity",10,"reference","Isolated assurance fixture")).andExpect(status().isOk());}
+    Map<String,Object> assuranceState(){var state=new LinkedHashMap<String,Object>();for(String table:List.of("notification_provider_attempts","notification_resource_accounts","notification_resource_ledger"))state.put(table,jdbc.queryForList("SELECT * FROM "+table));return state;}
+    void providerAttempt(String tenant,String device,String status){jdbc.update("INSERT INTO notification_provider_attempts(id,tenant_id,alarm_id,device_id,contact_id,channel,attempt_no,occurrence_key,status,created_at) VALUES (?,?,?,?,?, 'SMS',1,'INITIAL',?,?)",UUID.randomUUID().toString(),tenant,UUID.randomUUID().toString(),device,"contact-"+UUID.randomUUID(),status,time.now());}
+    JsonNode coverageRow(JsonNode rows,String tenant){for(JsonNode row:rows)if(row.get("id").asText().equals(tenant))return row;throw new AssertionError("Missing coverage row for "+tenant);}
+    @Test void assurancePreviewShowsRealFireAndFaultPathsWithoutProviderSendOrDebit()throws Exception{
+        var fire=tenantContact("tenant-a","Fire receiver","13800001234",true);scopedRule("tenant-a","FIRE assurance rule","FIRE",List.of(fire),0);
+        recharge("tenant-a","SMS");recharge("tenant-a","VOICE");
+        var before=assuranceState();
+        var firePath=assurancePreview("device-a","?kind=FIRE","tenant-a");
+        assertThat(firePath.get("sms").asLong()).isEqualTo(10);
+        assertThat(firePath.get("voice").asLong()).isEqualTo(10);
+        var fireSteps=firePath.get("steps");
+        assertThat(fireSteps.size()).isEqualTo(2);
+        assertThat(fireSteps.findValuesAsText("channel")).containsExactlyInAnyOrder("SMS","VOICE");
+        assertThat(fireSteps.findValuesAsText("rule")).containsOnly("FIRE assurance rule");
+        assertThat(fireSteps.findValuesAsText("recipient")).allSatisfy(recipient->assertThat(recipient).contains("Fire receiver","138****1234"));
+        var faultPath=assurancePreview("device-a","?kind=FAULT&code=LOW_BATTERY","tenant-a");
+        assertThat(faultPath.get("applicable").asBoolean()).isFalse();
+        assertThat(faultPath.get("eligibility").asText()).isEqualTo("NOT_APPLICABLE");
+        assertThat(faultPath.get("sms").isNull()).isTrue();
+        assertThat(faultPath.get("voice").isNull()).isTrue();
+        assertThat(faultPath.get("steps").size()).isZero();
+        assertThat(faultPath.get("checks").toString()).contains("仅平台展示");
+        assertThat(assurancePreview("device-a","?kind=FAULT","tenant-a").get("eligibility").asText()).isEqualTo("NOT_APPLICABLE");
+        assuranceCoverage("","tenant-a");
+        assertThat(assuranceState()).isEqualTo(before);
+    }
+    @Test void assurancePreviewOmitsDisabledContactsSuppressionAndMissingResourcesReadOnly()throws Exception{
+        var receiver=tenantContact("tenant-a","Primary receiver","13800001236",true);scopedRule("tenant-a","FIRE assurance rule","FIRE",List.of(receiver),0);
+        recharge("tenant-a","SMS");recharge("tenant-a","VOICE");
+        var funded=assuranceState();
+        assertThat(assurancePreview("device-a","?kind=FIRE","tenant-a").get("steps").size()).isEqualTo(2);
+        var disabled=contactInput("Primary receiver","13800001236",false);disabled.put("expected_revision",0);
+        f.call(HttpMethod.PUT,"/api/management/notification-contacts/"+receiver.get("id").asText(),f.root,"tenant-a","assurance-disable-contact",disabled).andExpect(status().isOk());
+        var withoutContact=assurancePreview("device-a","?kind=FIRE","tenant-a");
+        assertThat(withoutContact.get("steps").isEmpty()).isTrue();
+        assertThat(withoutContact.get("blockers").toString()).contains("没有匹配的启用规则与有效接收人");
+        assertThat(withoutContact.get("sms").asLong()).isEqualTo(10);
+        var enabled=contactInput("Primary receiver","13800001236",true);enabled.put("expected_revision",1);
+        f.call(HttpMethod.PUT,"/api/management/notification-contacts/"+receiver.get("id").asText(),f.root,"tenant-a","assurance-enable-contact",enabled).andExpect(status().isOk());
+        assertThat(assurancePreview("device-a","?kind=FIRE","tenant-a").get("steps").size()).isEqualTo(2);
+        var suppression=new HashMap<String,Object>();suppression.put("scope","DEVICES");suppression.put("device_ids",List.of("device-a"));suppression.put("fire_confirmed",true);suppression.put("reason","Isolated suppression fixture");suppression.put("ends_at",time.now().plusHours(1).toString());
+        f.call(HttpMethod.POST,"/api/management/suppressions",f.root,"tenant-a",UUID.randomUUID().toString(),suppression).andExpect(status().isOk());
+        assertThat(assurancePreview("device-a","?kind=FIRE","tenant-a").get("blockers").toString()).contains("当前单位或设备屏蔽生效");
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='suppressions:read'");
+        var blind=assurancePreview("device-a","?kind=FIRE","tenant-a");
+        assertThat(blind.get("blockers").toString()).doesNotContain("当前单位或设备屏蔽生效");
+        assertThat(blind.get("checks").toString()).contains("无权核对通知屏蔽");
+        jdbc.update("INSERT INTO user_permissions(user_id,permission) VALUES ('bootstrap-admin','suppressions:read')");
+        jdbc.update("DELETE FROM suppression_changes");jdbc.update("DELETE FROM device_suppression_members");jdbc.update("DELETE FROM device_suppressions");
+        assertThat(assuranceState()).isEqualTo(funded);
+        jdbc.update("DELETE FROM notification_resource_ledger");jdbc.update("DELETE FROM notification_resource_orders");jdbc.update("DELETE FROM notification_resource_accounts");
+        var empty=assuranceState();
+        var missing=assurancePreview("device-a","?kind=FIRE","tenant-a");
+        assertThat(missing.get("sms").asLong()).isZero();
+        assertThat(missing.get("voice").asLong()).isZero();
+        var missingSteps=missing.get("steps");
+        assertThat(missingSteps.size()).isEqualTo(2);
+        for(JsonNode step:missingSteps)assertThat(step.get("blockers").toString()).contains("可用次数不足");
+        assertThat(assuranceState()).isEqualTo(empty);
+    }
+    @Test void debitPolicyRequiresExplicitUnitCasAndPermissionAndLeavesOtherUnitsAlone() throws Exception {
+        String path="/notification-resources/debit-policy";
+        var change=Map.of("top_down",true,"fallback",false,"expected_revision",0);
+        call(HttpMethod.PUT,path,null,"no-unit",change).andExpect(status().isBadRequest());
+        var saved=f.body(call(HttpMethod.PUT,path,"tenant-a","debit-1",change).andExpect(status().isOk()));
+        assertThat(saved.get("revision").asLong()).isOne();
+        assertThat(f.body(call(HttpMethod.PUT,path,"tenant-a","debit-1",change).andExpect(status().isOk()))).isEqualTo(saved);
+        call(HttpMethod.PUT,path,"tenant-a","debit-stale",change).andExpect(status().isConflict());
+        assertThat(f.body(call(HttpMethod.GET,path,"tenant-b",null,null).andExpect(status().isOk())).get("top_down").asBoolean()).isFalse();
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='notification-resources:write'");
+        call(HttpMethod.PUT,path,"tenant-a","debit-1",change).andExpect(status().isForbidden());
+    }
+
+    @Test void coverageSeparatesApplicableChannelsAndHonorsThePointFallbackPolicy() throws Exception {
+        initialNotificationFixtures();
+        jdbc.update("UPDATE notification_channel_policies SET voice_enabled=FALSE WHERE tenant_id='tenant-a'");
+        jdbc.update("UPDATE devices SET place_id=? WHERE id='device-a'",f.placeId);
+        jdbc.update("INSERT INTO notification_resource_accounts(id,tenant_id,owner_type,owner_id,owner_name,sms_total,voice_total) VALUES ('low','tenant-a','PLACE',?,'Low',49,0)",f.placeId);
+        var covered=assuranceCoverage("","tenant-a").get(0);
+        assertThat(covered.get("sms").asLong()).isEqualTo(149);
+        assertThat(covered.get("voice").isNull()).isTrue();
+        jdbc.update("UPDATE tenants SET notification_fallback=FALSE WHERE id='tenant-a'");
+        assertThat(assuranceCoverage("","tenant-a").at("/0/sms").asLong()).isEqualTo(49);
+        jdbc.update("UPDATE tenants SET notification_top_down=TRUE WHERE id='tenant-a'");
+        assertThat(assuranceCoverage("","tenant-a").at("/0/sms").asLong()).isEqualTo(100);
+    }
+
+    @Test void uncoveredDevicesAreScopedAndNoBalancePermissionIsNotZero() throws Exception {
+        var endpoint="/notification-assurance/uncovered";
+        var unit=coverageRow(assuranceCoverage("","tenant-a"),"tenant-a");
+        var gaps=f.body(call(HttpMethod.GET,endpoint,"tenant-a",null,null).andExpect(status().isOk()));
+        assertThat(gaps.get("total").asLong()).isEqualTo(unit.get("missing").asLong());
+        assertThat(gaps.findValuesAsText("id")).contains("device-a").doesNotContain("device-b");
+        var receiver=contact("Priority","13800001655");
+        scopedRule("tenant-a","Only A","FIRE",List.of(receiver),0);
+        assertThat(f.body(call(HttpMethod.GET,endpoint,"tenant-a",null,null).andExpect(status().isOk())).get("total").asLong()).isZero();
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='notification-resources:read'");
+        assertThat(assuranceCoverage("","tenant-a").at("/0/sms").isNull()).isTrue();
+    }
+
+    @Test void assuranceCoverageCountsOnlyFireRecipientsPerGrantedUnit()throws Exception{
+        var fire=tenantContact("tenant-a","Fire contact","13800001241",true);scopedRule("tenant-a","FIRE coverage rule","FIRE",List.of(fire),0);
+        var fault=tenantContact("tenant-a","Fault contact","13800001242",true);
+        var disabled=tenantContact("tenant-a","Disabled contact","13800001243",true);scopedRule("tenant-a","Disabled FIRE rule","FIRE",List.of(disabled),0);
+        var disable=contactInput("Disabled contact","13800001243",false);disable.put("expected_revision",0);
+        f.call(HttpMethod.PUT,"/api/management/notification-contacts/"+disabled.get("id").asText(),f.root,"tenant-a","coverage-disable",disable).andExpect(status().isOk());
+        var other=tenantContact("tenant-b","Other unit contact","13800001244",true);scopedRule("tenant-b","Other unit FIRE rule","FIRE",List.of(other),0);
+        providerAttempt("tenant-a","device-a","FAILED");providerAttempt("tenant-a","device-a","RESOURCE_UNAVAILABLE");providerAttempt("tenant-a","device-a","UNKNOWN");providerAttempt("tenant-a","device-a","SENT");
+        providerAttempt("tenant-b","device-b","FAILED");
+        var before=assuranceState();
+        var all=f.body(f.call(HttpMethod.GET,"/api/management/notification-assurance",f.root,null,null,null).andExpect(status().isOk()));
+        assertThat(all.findValuesAsText("id")).contains("tenant-a","tenant-b");
+        var a=coverageRow(all,"tenant-a");var b=coverageRow(all,"tenant-b");
+        assertThat(a.get("contacts").asLong()).isEqualTo(2);
+        assertThat(a.get("fire").asLong()).isEqualTo(1);
+        assertThat(a.has("fault")).isFalse();
+        assertThat(a.get("failures").asLong()).isEqualTo(2);
+        assertThat(a.get("unknown").asLong()).isEqualTo(1);
+        assertThat(b.get("contacts").asLong()).isEqualTo(1);
+        assertThat(b.get("fire").asLong()).isEqualTo(1);
+        assertThat(b.get("failures").asLong()).isEqualTo(1);
+        assertThat(b.get("unknown").asLong()).isZero();
+        var onlyA=assuranceCoverage("","tenant-a");
+        assertThat(onlyA.size()).isEqualTo(1);
+        assertThat(onlyA.at("/0/id").asText()).isEqualTo("tenant-a");
+        assertThat(onlyA.at("/0/failures").asLong()).isEqualTo(2);
+        assertThat(onlyA.at("/0/unknown").asLong()).isEqualTo(1);
+        assertThat(f.body(f.call(HttpMethod.GET,"/api/management/notification-assurance?scope_selected=true&scope_tenant_ids=&scope_place_ids=",f.root,null,null,null).andExpect(status().isOk())).size()).isZero();
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='notification-resources:read'");
+        var hidden=assuranceCoverage("","tenant-a");
+        assertThat(hidden.at("/0/failures").isNull()).isTrue();
+        assertThat(hidden.at("/0/unknown").isNull()).isTrue();
+        assertThat(assuranceState()).isEqualTo(before);
+    }
+    @Test void assurancePreviewKeepsUnitDeviceIsolationAndCurrentReadPermissions()throws Exception{
+        jdbc.update("INSERT INTO devices(id,tenant_id,name,device_eui,model,address,physical_state,is_simulated) VALUES ('device-sim','tenant-a','Simulated device','sim-eui','legacy-model','A','UNKNOWN',TRUE)");
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",null,null,null,null).andExpect(status().isUnauthorized());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,null,null,null).andExpect(status().isBadRequest());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-b?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isNotFound());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,"tenant-b",null,null).andExpect(status().isNotFound());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-sim?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isNotFound());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=NORMAL",f.root,"tenant-a",null,null).andExpect(status().isBadRequest());
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FAULT&code="+"x".repeat(101),f.root,"tenant-a",null,null).andExpect(status().isBadRequest());
+        String customer=f.login("customer-a",INITIAL,"customer");
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",customer,"tenant-a",null,null).andExpect(status().isForbidden());
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='notification-config:read'");
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isForbidden());
+        jdbc.update("INSERT INTO user_permissions(user_id,permission) VALUES ('bootstrap-admin','notification-config:read')");
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='device:read'");
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isForbidden());
+        jdbc.update("INSERT INTO user_permissions(user_id,permission) VALUES ('bootstrap-admin','device:read')");
+        jdbc.update("DELETE FROM user_permissions WHERE user_id='bootstrap-admin' AND permission='notification-resources:read'");
+        var noBalance=f.body(f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isOk()));
+        assertThat(noBalance.get("sms").isNull()).isTrue();
+        assertThat(noBalance.get("voice").isNull()).isTrue();
+        assertThat(noBalance.get("checks").toString()).contains("无权核对短信、语音余额");
+        jdbc.update("DELETE FROM user_tenant_grants WHERE user_id='bootstrap-admin' AND tenant_id='tenant-a'");
+        f.call(HttpMethod.GET,"/api/management/notification-assurance/device-a?kind=FIRE",f.root,"tenant-a",null,null).andExpect(status().isForbidden());
     }
 }

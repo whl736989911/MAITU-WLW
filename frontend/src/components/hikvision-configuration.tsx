@@ -4,6 +4,7 @@ import { errorMessage } from '../lib/api'
 import { hikvisionConfigApi, type HikvisionConfiguration } from '../lib/hikvision-config'
 import { hikvisionApi, type HikvisionStatus } from '../lib/hikvision'
 import { useSession } from '../lib/store'
+import { HikvisionRegistrationConfig } from './hikvision-registration-config'
 
 type Values = { endpoint: string; app_key: string; app_secret?: string; enabled: boolean; poll_interval_seconds: number; model_scope: string }
 const initialEndpoint = 'https://open.hikfirecloud.com'
@@ -106,7 +107,7 @@ export function HikvisionConfiguration() {
   }
 
 
-  return <Card title="海康 FireCloud 连接配置" loading={loading}>
+  return <><Card title="海康 FireCloud 连接配置" loading={loading}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <Alert type="info" showIcon message="保存配置、只读认证核验和运行采集是三个独立状态。此处核验只读取组织 API，不会注册订阅或主动访问设备。" />
       {configuration && <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered>
@@ -114,8 +115,11 @@ export function HikvisionConfiguration() {
         <Descriptions.Item label="保存凭据">{configuration.configured ? '已配置' : '未配置'}{configuration.app_key_masked ? ` · App Key ${configuration.app_key_masked}` : ''}</Descriptions.Item>
         <Descriptions.Item label="独立密钥存储">{configuration.secret_storage_ready ? <Tag color="green">可用</Tag> : <Tag color="red">未配置，禁止保存</Tag>}</Descriptions.Item>
         <Descriptions.Item label="最近采集">{status?.last_success_at ?? '尚无成功记录'}</Descriptions.Item>
-        <Descriptions.Item label="生效运行状态">{status?.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>} {status?.configured ? '已配置凭据' : '未配置凭据'}</Descriptions.Item>
-        <Descriptions.Item label="采集结果">{status?.last_error ?? '无当前错误'}</Descriptions.Item>
+        <Descriptions.Item label="平台最近接收事件">{status?.last_received_at ?? '暂无接收记录'}</Descriptions.Item>
+        <Descriptions.Item label="接入型号事件（去重）">{status?.received_events ?? '未知'}</Descriptions.Item>
+        <Descriptions.Item label="事件异常">{status ? `映射错误 ${status.mapping_errors} · 待分配 ${status.unassigned_events} · 隔离 ${status.quarantined_events}` : '未知'}</Descriptions.Item>
+        <Descriptions.Item label="生效运行状态">{!status ? '未知' : <>{status.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>} {status.configured ? '已配置凭据' : '未配置凭据'}</>}</Descriptions.Item>
+        <Descriptions.Item label="采集结果">{status?.last_error ?? (status?.last_success_at ? '有成功采集记录，不代表设备在线' : '尚无成功证据')}</Descriptions.Item>
         <Descriptions.Item label="实际采集数量">设备 {status?.devices_total ?? '—'} · 未分配 {status?.unassigned_total ?? '—'} · 已绑定 {status?.linked_total ?? '—'}</Descriptions.Item>
         <Descriptions.Item label="生效周期">{status?.poll_interval_seconds ?? '—'} 秒</Descriptions.Item>
       </Descriptions>}
@@ -151,4 +155,6 @@ export function HikvisionConfiguration() {
       </Typography.Paragraph>
     </Space>
   </Card>
+  <HikvisionRegistrationConfig/>
+  </>
 }

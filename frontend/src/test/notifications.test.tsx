@@ -14,20 +14,21 @@ const thirdContact = { ...contact, id: 'nc-three', name: '合成第三联系人'
 const fourthContact = { ...contact, id: 'nc-four', name: '合成第四联系人', phone_masked: '136****1111' }
 const fifthContact = { ...contact, id: 'nc-five', name: '合成第五联系人', phone_masked: '135****2222' }
 const sixthContact = { ...contact, id: 'nc-six', name: '合成第六联系人', phone_masked: '134****3333' }
-const ruleFixture = { id: 'rule-one', tenant_id: 'tenant-a', tenant_name: '单位A', name: '合成规则', event_scope: 'FIRE' as const, enabled: true, revision: 2, created_at: clock, receivers: [{ channel: 'SMS' as const, contact_id: contact.id, level: 1, contact_name: contact.name, phone_masked: contact.phone_masked }, { channel: 'VOICE' as const, contact_id: otherContact.id, level: 1, contact_name: otherContact.name, phone_masked: otherContact.phone_masked }], sms_escalation_interval_minutes: null, voice_escalation_interval_minutes: null, wechat_escalation_interval_minutes: null }
+const ruleFixture = { id: 'rule-one', tenant_id: 'tenant-a', tenant_name: '单位A', name: '合成规则', event_scope: 'FIRE' as const, scope_type: 'UNIT' as const, place_id: null, point_id: null, scope_name: '单位A', enabled: true, revision: 2, created_at: clock, receivers: [{ channel: 'SMS' as const, contact_id: contact.id, level: 1, contact_name: contact.name, phone_masked: contact.phone_masked }, { channel: 'VOICE' as const, contact_id: otherContact.id, level: 1, contact_name: otherContact.name, phone_masked: otherContact.phone_masked }], sms_escalation_interval_minutes: null, voice_escalation_interval_minutes: null, wechat_escalation_interval_minutes: null }
 const page = (items: unknown[], p = 1, total = items.length, size = 5) => ({ items, total, page: p, size })
 function login(permissions = grants, audience: 'management' | 'customer' = 'management') { useSession.getState().login({ ...(audience === 'management' ? management : customer), permissions }, audience); if (audience === 'management') useSession.getState().setScope(['tenant-a'], [], true) }
 function server(url: string, init?: RequestInit): Response {
   const parsed = new URL(url, 'http://local'), body = init?.body ? JSON.parse(String(init.body)) : null, pageNumber = Number(parsed.searchParams.get('page') ?? 1)
   const contacts = [contact, otherContact, thirdContact, fourthContact, fifthContact, sixthContact]
   if (parsed.pathname.endsWith('/scope-tree')) return response(useSession.getState().scopeTenantIds.map(id => ({ id, name: id === 'tenant-a' ? '单位A' : '单位B', places: [] })))
+  if (parsed.pathname.endsWith('/notification-rule-targets')) return response({ tenant_id: 'tenant-a', places: [{ id: 'place-one', name: '位置一', parent_id: null }], points: [{ id: 'point-one', place_id: 'place-one', address: '位置一一层' }] })
   if (parsed.pathname.endsWith('/notification-wechat/recipients')) return response([])
   if (parsed.pathname.endsWith('/notification-contacts')) return body ? response({ ...contact, name: body.name, enabled: body.enabled, contact_type: body.contact_type }) : response(page(contacts.slice((pageNumber - 1) * 2, pageNumber * 2), pageNumber, contacts.length, 2))
   if (parsed.pathname.endsWith(`/notification-contacts/${contact.id}`)) return response(body ? { ...contact, name: body.name, enabled: body.enabled, contact_type: body.contact_type } : contact)
   if (parsed.pathname.endsWith('/notification-rules')) {
     if (!body) return response(page([ruleFixture], pageNumber, 1, 20))
     const lookup = new Map(contacts.map(item => [item.id, item]))
-    return response({ id: 'rule-one', tenant_id: 'tenant-a', tenant_name: '单位A', name: body.name, event_scope: body.event_scope, enabled: body.enabled, revision: body.expected_revision ?? 0, created_at: clock, receivers: body.receivers.map((receiver: { channel: 'SMS' | 'VOICE'; contact_id: string; level: number }) => ({ ...receiver, contact_name: lookup.get(receiver.contact_id)?.name ?? '', phone_masked: lookup.get(receiver.contact_id)?.phone_masked ?? '', wechat_binding_id: null })), sms_escalation_interval_minutes: body.sms_escalation_interval_minutes, voice_escalation_interval_minutes: body.voice_escalation_interval_minutes, wechat_escalation_interval_minutes: body.wechat_escalation_interval_minutes })
+    return response({ id: 'rule-one', tenant_id: 'tenant-a', tenant_name: '单位A', name: body.name, event_scope: body.event_scope, scope_type: body.scope_type ?? 'UNIT', place_id: body.place_id ?? null, point_id: body.point_id ?? null, scope_name: '单位A', enabled: body.enabled, revision: body.expected_revision ?? 0, created_at: clock, receivers: body.receivers.map((receiver: { channel: 'SMS' | 'VOICE'; contact_id: string; level: number }) => ({ ...receiver, contact_name: lookup.get(receiver.contact_id)?.name ?? '', phone_masked: lookup.get(receiver.contact_id)?.phone_masked ?? '', wechat_binding_id: null })), sms_escalation_interval_minutes: body.sms_escalation_interval_minutes, voice_escalation_interval_minutes: body.voice_escalation_interval_minutes, wechat_escalation_interval_minutes: body.wechat_escalation_interval_minutes })
   }
   if (parsed.pathname.endsWith('/notification-rules/rule-one')) return response(ruleFixture)
   throw new Error(`Unexpected notification endpoint ${url}`)
@@ -37,7 +38,7 @@ const change = (label: string, value: string) => fireEvent.change(screen.getByLa
 const writes = (fetcher: ReturnType<typeof vi.fn>) => fetcher.mock.calls.filter(call => ['POST', 'PUT'].includes(call[1]?.method))
 async function confirm(user: ReturnType<typeof userEvent.setup>, first: string, final: string) { await user.click(screen.getByRole('button', { name: first })); await user.click(screen.getByRole('button', { name: final })) }
 beforeEach(() => { useSession.getState().clear(); localStorage.clear(); sessionStorage.clear() })
-async function openRules() { await userEvent.click(screen.getByRole('tab', { name: '报警与故障通知规则' })) }
+async function openRules() { await userEvent.click(screen.getByRole('tab', { name: '火警通知规则' })) }
 
 describe('真实联系人资料与权限', () => {
   it('客户无管理联系资料权限，号码校验拒绝不完整信息', () => { expect(allowedPage('notification-contacts', 'customer', grants)).toBe(false); expect(() => notificationPhone('01012345678', true)).toThrow() })
@@ -115,7 +116,7 @@ describe('真实联系人资料与权限', () => {
     await waitFor(() => expect(writes(fetcher)).toHaveLength(1))
     const [call] = writes(fetcher), body = JSON.parse(call[1]!.body as string)
     expect(new URL(call[0], 'http://local').pathname).toBe('/api/management/notification-rules')
-    expect(body).toMatchObject({ name: '真实报警分级收件', enabled: true, sms_escalation_interval_minutes: 0, voice_escalation_interval_minutes: null, reason: '明确配置真实报警收件人'})
+    expect(body).toMatchObject({ name: '真实报警分级收件', enabled: true, event_scope: 'FIRE', scope_type: 'UNIT', place_id: null, point_id: null, sms_escalation_interval_minutes: 0, voice_escalation_interval_minutes: null, reason: '明确配置真实报警收件人'})
     expect(body.receivers).toEqual([{ channel: 'SMS', level: 1, contact_id: contact.id }, { channel: 'SMS', level: 2, contact_id: otherContact.id }, { channel: 'VOICE', level: 1, contact_id: contact.id }])
     expect(body).not.toHaveProperty('expected_revision')
     const serialized = JSON.stringify(body)
@@ -123,6 +124,15 @@ describe('真实联系人资料与权限', () => {
     expect(serialized).not.toContain(contact.phone_masked)
     expect(serialized).not.toContain(otherContact.phone_masked)
     expect(fetcher.mock.calls.some(([url]) => /notification-provider.*test|notification.*send/.test(String(url)))).toBe(false)
+  })
+  it('通知保障页签仅在选中时挂载且仍属管理端读取权限', async () => {
+    const fetcher = setup(url => url.includes('/notification-assurance') ? response([]) : undefined)
+    expect(screen.getByRole('tab', { name: '通知保障' })).toBeInTheDocument()
+    expect(fetcher.mock.calls.some(call => String(call[0]).includes('/notification-assurance'))).toBe(false)
+    await userEvent.click(screen.getByRole('tab', { name: '通知保障' }))
+    await waitFor(() => expect(fetcher.mock.calls.some(call => String(call[0]).includes('/notification-assurance'))).toBe(true))
+    await userEvent.click(screen.getByRole('tab', { name: '通知联系人' }))
+    expect(screen.queryByRole('region', { name: '通知保障检查' })).not.toBeInTheDocument()
   })
   it('规则响应校验真实双渠道连续级别并忽略已退役配置字段', () => {
     const dto = notificationRule({ id: 'rule-read', tenant_id: 'tenant-a', tenant_name: '单位A', name: '真实规则', event_scope: 'FIRE', enabled: true, revision: 3, created_at: clock, receivers: [{ channel: 'SMS', contact_id: contact.id, contact_name: contact.name, phone_masked: contact.phone_masked, level: 1 }, { channel: 'VOICE', contact_id: otherContact.id, contact_name: otherContact.name, phone_masked: otherContact.phone_masked, level: 1 }], sms_escalation_interval_minutes: null, voice_escalation_interval_minutes: null, wechat_escalation_interval_minutes: null, mode: 'SIMULATION', sms_template_id: 'retired' })

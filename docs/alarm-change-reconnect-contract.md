@@ -60,7 +60,7 @@
 - 可重试闭集：ticket fetch无HTTP的网络异常、auto bootstrap预响应deadline、连接/静默deadline、native opaque1006、going-away1001、已协商精确version的1011 CHANNEL_UNAVAILABLE；有HTTP响应的ticket请求仅429/503；“预响应”严格以尚未取得Fetch Response/status/headers为界，已获200后body/解码悬挂仍受已知deadline有界abort但必须terminal，不把“完整bootstrap对象未确认”重分类成无HTTP。因stop/expiry/旧owner的Abort不重试；policy GET失败一律不自动再GET。onerror只观察，等待实际ended/deadline且每attempt ended仅一次。正常1000、未知code/1011非精确reason、1008（除原明确AUTH控制）/1009、错误echo、binary/坏frame/epoch回退、坏bootstrap/raw/空成功/其他HTTP状态均terminal，不猜权限或logout。
 - 仅当前native协商精确version且1008 AUTHORIZATION_CHANGED沿原barrier，并先关plan；其余403/失联不伪造authorityLost。全部晚policy/status/body/frame/close/timer不能覆盖新scope或重启被停止计划。
 
-## 4. 反证与出口（待实现）
+## 4. 历史验收条件
 
 - 新unit覆盖严格policy raw/闭集/范围、ready-only opt-in、点击T0/held policy超期/原conn在loading失效、每次attempt单调且成功不续budget、429/503/网络、deadline/background晚timer、stop pending/inflight/valid、late旧401/close/timer/owner、auth barrier、HTTP fixedT/观察高位与草稿不变，原538完整保留。
 - 真实native H2/PG：策略GET成功全schema零写/拒绝DENIED、无票不占cap、默认off/worker/范围与Origin有无、数字边界；原B2先前所有反证不弱化。

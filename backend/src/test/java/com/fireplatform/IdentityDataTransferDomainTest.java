@@ -46,6 +46,21 @@ class IdentityDataTransferDomainTest {
         actor=auth.authenticate(current.accessToken());
     }
 
+    @Test void emptyExportedRoleDoesNotRevokeDirectPermissionsOnReimport() {
+        var tx = new TransactionTemplate(transactions);
+        var create = Map.of("username","roundtrip","name","只读","permissions","device:read","permission_effect","REPLACE");
+        String id = tx.execute(s -> domain.apply("USERS",create,actor,"tenant-a","开户","roundtrip-create",1));
+        var export = domain.export("USERS",actor,"tenant-a",Map.of(),List.of(id));
+        var row = new HashMap<String,String>();
+        for (int i=0; i<export.columns().size(); i++) row.put(export.columns().get(i),export.rows().getFirst().get(i));
+        tx.execute(s -> domain.apply("USERS",row,actor,"tenant-a","复导","roundtrip-update",1));
+        var reexport = domain.export("USERS",actor,"tenant-a",Map.of(),List.of(id));
+        assertThat(reexport.rows().getFirst().get(reexport.columns().indexOf("permissions"))).isEqualTo("device:read");
+        assertThat(domain.validate("USERS",Map.of("id",id,"expected_revision","2","roles","a,b","role_effect","REPLACE"),actor,"tenant-a")).isNotEmpty();
+        row.put("roles","other");
+        assertThat(domain.validate("USERS",row,actor,"tenant-a")).isNotEmpty();
+    }
+
     @Test void createIsDisabledAndSecretFreeThenCasReplaysAndTenantProtectedTargetsAreRejected() {
         var template=domain.kinds().stream().filter(k->k.kind().equals("USERS")).findFirst().orElseThrow();
         assertThat(template.importable()).isTrue(); assertThat(template.exportable()).isTrue();

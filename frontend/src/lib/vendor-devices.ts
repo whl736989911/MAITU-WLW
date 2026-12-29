@@ -1,5 +1,4 @@
 import { request } from './api'
-import { detailResponse, type CreateRegistrationBody, type RegistrationDetail } from './device-registrations'
 import type { Device, Paginated } from './types'
 import type { VendorDeviceImportRow } from './vendor-device-csv'
 
@@ -15,6 +14,9 @@ export interface LegacyRealtimeProfile {
 export interface AepOnboarding { revision: number; imei: string | null; upstream_ids: string[] }
 export interface ConfirmAepBody { expected_revision: number; upstream_device_id: string }
 export interface CreateVendorDeviceBody {
+  point_id?: string
+  point_revision?: number
+  confirm_add?: boolean
   source: VendorDeviceSource
   name: string
   serial: string
@@ -71,11 +73,6 @@ export const vendorDevicesApi = {
     request<AepOnboarding>(`/management/vendor-devices/${encodeURIComponent(deviceId)}/aep-onboarding`, {
       method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
       tenantScoped: true, tenantId,
-    }),
-  createHikvision: (body: CreateRegistrationBody, idempotencyKey: string, tenantId: string, signal?: AbortSignal) =>
-    request<RegistrationDetail>('/management/vendor-devices/hikvision-create', {
-      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body),
-      tenantScoped: true, tenantId, signal, decode: detailResponse,
     }),
   importRows: (body: ImportVendorDevicesBody, idempotencyKey: string, tenantId: string, signal?: AbortSignal) =>
     request<{ items: Device[] }>('/management/vendor-devices/import', {

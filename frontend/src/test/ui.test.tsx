@@ -8,6 +8,7 @@ import { api } from '@/lib/api'
 import { battery, dateTime, reported, statusLabel } from '@/lib/format'
 import { useSession } from '@/lib/store'
 import { useResource } from '@/lib/use-resource'
+import { defaultReviewReasons } from '@/lib/alarm-conclusions'
 import { alarm, customer, management, response } from './fixtures'
 
 beforeEach(() => useSession.getState().clear())
@@ -31,12 +32,18 @@ describe('中文展示与页面权限', () => {
     expect(reported(null)).toBe('未上报'); expect(reported(0)).toBe('0'); expect(battery(null)).toBe('未上报'); expect(battery(0)).toBe('0%'); expect(dateTime(null)).toBe('未上报'); expect(statusLabel('UNKNOWN')).toBe('状态未确认')
   })
   it('客户只有四个快捷入口且无权页面不会读取业务API', async () => {
+    history.replaceState(null, '', '/customer')
     useSession.getState().login({ ...customer, permissions: [] }, 'customer'); useSession.getState().navigate('settings')
-    const fetcher = vi.fn().mockResolvedValue(response({ status: 'ok', storage_mode: 'h2-dev', roles: [] })); vi.stubGlobal('fetch', fetcher)
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/me') return response({ ...customer.user, scopes: [], roles: [] })
+      if (url === '/api/me/sessions') return response([])
+      return response({ status: 'ok', storage_mode: 'h2-dev', roles: [] })
+    }); vi.stubGlobal('fetch', fetcher)
     render(<App/>)
     expect(screen.queryByRole('button', { name: '管理设置' })).not.toBeInTheDocument()
     expect(within(screen.getByRole('navigation', { name: '用户端快捷导航' })).getAllByRole('button').map(button => button.textContent)).toEqual(['首页', '设备', '报警', '我的'])
-    expect(fetcher.mock.calls.every(call => call[0] === '/api/health')).toBe(true)
+    expect(await screen.findByText(customer.user.username)).toBeInTheDocument()
+    expect(fetcher.mock.calls.every(([url]) => ['/api/health', '/api/me', '/api/me/sessions'].includes(url))).toBe(true)
   })
   it('首次改密仅显示改密表单，不触发业务读取', async () => {
     useSession.getState().login({ ...management, user: { ...management.user, must_change_password: true } }, 'management')
@@ -49,18 +56,28 @@ describe('中文展示与页面权限', () => {
 describe('报警复核', () => {
   it('结论无默认值，提交必须显式选择；成功后仍不把火警改为正常', async () => {
     useSession.getState().login(customer, 'customer')
-    const fetcher = vi.fn().mockResolvedValue(response({ ...alarm, response_state: 'HANDLED', physical_state: 'FIRE' })); vi.stubGlobal('fetch', fetcher)
+    const fetcher = vi.fn().mockImplementation((url: string) => String(url).endsWith('/alarm-review-reasons') ? response(defaultReviewReasons) : response({ ...alarm, response_state: 'HANDLED', physical_state: 'FIRE' })); vi.stubGlobal('fetch', fetcher)
     const close = vi.fn(), refresh = vi.fn()
-    render(<AlarmReview alarm={alarm} onClose={close} onReviewed={refresh}/>)
+    const reviewedAlarm = { ...alarm, id: '25086f30-f9f5-49c4-9932-e573c994e471' }
+    render(<AlarmReview alarm={reviewedAlarm} onClose={close} onReviewed={refresh}/>)
+    const dialog = within(screen.getByRole('dialog', { name: '报警复核' }))
+    expect(dialog.queryByText(reviewedAlarm.id)).not.toBeInTheDocument()
+    expect(dialog.queryByText('数据版本')).not.toBeInTheDocument()
     expect(screen.getByLabelText('复核结论')).toHaveValue('')
-    const user = userEvent.setup(); await user.selectOptions(screen.getByLabelText('复核结论'), 'FALSE_ALARM'); await user.type(screen.getByLabelText('现场情况 / 处置备注'), '已现场核查为误报'); await user.click(screen.getByRole('button', { name: '提交复核结论' }))
+    const user = userEvent.setup(); await user.selectOptions(screen.getByLabelText('复核结论'), 'TEST'); await user.type(screen.getByLabelText('现场情况 / 处置备注'), '已现场核查为测试'); await user.click(screen.getByRole('button', { name: '提交复核结论' }))
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
-    expect(JSON.parse(fetcher.mock.calls[0][1].body).conclusion).toBe('FALSE_ALARM')
+    const write = fetcher.mock.calls.find(call => String(call[0]).endsWith('/review'))!
+    expect(JSON.parse(write[1].body).conclusion).toBe('TEST')
+    expect(JSON.parse(write[1].body).expected_revision).toBe(reviewedAlarm.revision)
     expect(screen.getAllByText('火警').length).toBeGreaterThan(0); expect(close).toHaveBeenCalled()
   })
   it('409提示刷新且禁用旧版本提交，错误包含请求编号', async () => {
     useSession.getState().login(customer, 'customer')
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ code: 'REVISION_CONFLICT', message: '版本冲突', request_id: 'request-409' }, 409)))
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/alarm-review-reasons')) return response(defaultReviewReasons)
+      if (url.endsWith('/review') && init?.method === 'POST') return response({ code: 'REVISION_CONFLICT', message: '版本冲突', request_id: 'request-409' }, 409)
+      throw new Error(`Unexpected request: ${url}`)
+    }))
     render(<AlarmReview alarm={alarm} onClose={() => {}} onReviewed={() => {}}/>)
     fireEvent.change(screen.getByLabelText('复核结论'), { target: { value: 'TEST' } }); fireEvent.change(screen.getByLabelText('现场情况 / 处置备注'), { target: { value: '测试' } }); fireEvent.submit(screen.getByRole('button', { name: '提交复核结论' }).closest('form')!)
     expect(await screen.findByText(/request-409/)).toBeInTheDocument(); expect(screen.getByRole('button', { name: '提交复核结论' })).toBeDisabled(); expect(screen.getByRole('button', { name: '刷新最新版本' })).toBeInTheDocument()
